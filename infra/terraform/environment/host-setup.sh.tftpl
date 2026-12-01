@@ -1,8 +1,8 @@
 #!/bin/bash
 # First-boot preparation of the cloud version's host (ADR-0062): pinned
-# Docker Engine and Compose, the AWS CLI and uv. No application code,
-# credentials or data; the release is a runbook step. Failure leaves the
-# receipt absent.
+# Docker Engine and Compose, the AWS CLI and uv, then the release image and
+# the same commit's source for the operator tooling. No credentials or data
+# are stored. Failure leaves the receipt absent.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
@@ -43,7 +43,22 @@ tar -xzf "$workdir/$uv_archive" -C "$workdir"
 install -m 0755 "$workdir/uv-x86_64-unknown-linux-gnu/uv" /usr/local/bin/uv
 rm -rf "$workdir"
 
+# The release image, pulled with a short-lived registry token that is not
+# kept on disk, and its /workspace as the host's operator checkout.
+release_image="${release_image}"
+registry="$${release_image%%/*}"
+docker_config="$(mktemp -d)"
+aws ecr get-login-password --region "${region}" \
+  | docker --config "$docker_config" login --username AWS --password-stdin "$registry"
+docker --config "$docker_config" pull "$release_image"
+rm -rf "$docker_config"
+
 install -d -o ubuntu -g ubuntu /opt/fleet-telemetry
+container="$(docker create "$release_image")"
+docker cp "$container:/workspace/." /opt/fleet-telemetry/
+docker rm "$container" >/dev/null
+chown -R ubuntu:ubuntu /opt/fleet-telemetry
+echo "RECORDING_APP_IMAGE=$release_image" > /opt/fleet-telemetry/release.env
 
 # Versions as installed, for the M8 apply record.
 install -d /var/lib/fleet-demo
@@ -53,4 +68,6 @@ install -d /var/lib/fleet-demo
   echo "compose=$(docker compose version --short)"
   echo "aws_cli=$(aws --version 2>&1)"
   echo "uv=$(uv --version)"
+  echo "release_image=$release_image"
+  echo "release_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$release_image")"
 } > /var/lib/fleet-demo/host-receipt.txt

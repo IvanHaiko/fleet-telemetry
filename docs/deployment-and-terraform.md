@@ -23,6 +23,12 @@ This changes the first increment proposed below (a bucket and workload access
 only) to a complete environment, because the maintainer asked for managed
 Kafka and Flink.
 
+The application release mechanism is the release image of one commit
+(`scripts/release.py`, `runtime/release/Dockerfile`), tested locally through
+`compose/release.yml` and deployed by the environment's `release` variable.
+Terraform does not build or push images; the release script does not create
+infrastructure.
+
 ## Default development installation, 2026-11-11
 
 Use [the single-machine quickstart](local-development.md) and root `compose.yaml`.

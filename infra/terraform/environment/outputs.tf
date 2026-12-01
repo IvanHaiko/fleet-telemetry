@@ -22,3 +22,8 @@ output "archive_bucket" {
   description = "Archive the host writes to (from the platform root)."
   value       = data.aws_s3_bucket.archive.bucket
 }
+
+output "release_image" {
+  description = "Release image the host pulled at first boot."
+  value       = local.release_image
+}

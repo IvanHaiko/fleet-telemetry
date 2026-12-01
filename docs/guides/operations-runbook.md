@@ -22,6 +22,11 @@ own private directory `.local-discovery/recording-private-<run>/`.
 - Never run `docker compose down -v`, `docker volume rm` or `docker system
   prune`. The `evidence`, `state`, `kafka-data`, `archive-data` and
   `serving-data` volumes hold every earlier run.
+- Optional release mode: with `RECORDING_APP_IMAGE=fleet-telemetry/app:<release>`
+  set in the shell, every command below runs the Python services from that
+  image instead of the checkout (`compose/release.yml`). Build the image with
+  `scripts/release.py build`; the run evidence records the image of each
+  container ([ADR-0062](../adr/0062-local-and-cloud-versions.md#release-one-commit-one-image)).
 
 ## Start
 

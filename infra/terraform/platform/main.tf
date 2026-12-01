@@ -47,12 +47,44 @@ module "archive" {
   noncurrent_days = 30
 }
 
-# flink-app/ (application package), inputs/, recordings/ and evidence/.
+# releases/<release>/ (Flink package), inputs/, recordings/ and evidence/.
 module "data" {
   source = "../modules/private-bucket"
 
   name            = "fleet-telemetry-data-${local.suffix}"
   noncurrent_days = 30
+}
+
+# Release images from scripts/release.py, tagged by commit. Immutable tags:
+# a release is never rebuilt under the same name.
+resource "aws_ecr_repository" "app" {
+  name                 = "fleet-telemetry/app"
+  image_tag_mutability = "IMMUTABLE"
+  force_delete         = false
+
+  encryption_configuration {
+    encryption_type = "AES256"
+  }
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "app" {
+  repository = aws_ecr_repository.app.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Keep the ten most recent releases"
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 10
+      }
+      action = { type = "expire" }
+    }]
+  })
 }
 
 # Account-wide, so it also catches spending outside these roots. It sends

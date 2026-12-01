@@ -27,6 +27,11 @@ PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or "fleet-recording-local"
 REST = "http://127.0.0.1:18082"
 WORKER_IMAGE = "fleet-telemetry/recording-worker:0.1.0"
 SERVICES = ("kafka", "jobmanager", "taskmanager", "archive", "serving")
+# A scripts/release.py image, optionally from a registry and pinned by digest.
+APP_IMAGE = re.compile(
+    r"(?:[a-z0-9.-]+(?::[0-9]{1,5})?/)?fleet-telemetry/app:[0-9a-f]{12}"
+    r"(?:@sha256:[0-9a-f]{64})?"
+)
 
 type Document = dict[str, object]
 
@@ -38,6 +43,19 @@ class RunFailure(RuntimeError):
 def require(value: object, reason: str) -> None:
     if not value:
         raise RunFailure(reason)
+
+
+def release_mode() -> list[str]:
+    """Run the Python services from a release image when one is selected.
+
+    RECORDING_APP_IMAGE names an image built by scripts/release.py; Compose
+    reads the same variable. Unset keeps the checkout bind-mounted.
+    """
+    image = os.environ.get("RECORDING_APP_IMAGE")
+    if not image:
+        return []
+    require(APP_IMAGE.fullmatch(image), "invalid_app_image")
+    return ["-f", str(ROOT / "compose/release.yml")]
 
 
 def worker_json(text: str) -> Document:
@@ -82,6 +100,7 @@ class Profile:
             PROJECT,
             "-f",
             str(ROOT / "compose/recording.yml"),
+            *release_mode(),
             "--env-file",
             str(self.private / "compose.env"),
             *(item for name in self.profiles for item in ("--profile", name)),

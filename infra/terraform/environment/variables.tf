@@ -45,13 +45,22 @@ variable "broker_volume_gib" {
   default     = 10
 }
 
-# --- Managed Flink ---------------------------------------------------------
+# --- Release ---------------------------------------------------------------
 
-variable "flink_package_key" {
-  description = "Key of the application ZIP in the data bucket, uploaded before apply."
+# One commit is one release (scripts/release.py): the image
+# fleet-telemetry/app:<release> in ECR and releases/<release>/ in the data
+# bucket. Changing it replaces the host and redeploys the Flink package.
+variable "release" {
+  description = "First 12 hex digits of the released commit."
   type        = string
-  default     = "flink-app/recording-job.zip"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{12}$", var.release))
+    error_message = "release must be the 12-digit commit prefix scripts/release.py prints."
+  }
 }
+
+# --- Managed Flink ---------------------------------------------------------
 
 variable "flink_python_entry" {
   description = "Python entry point inside the application ZIP."

@@ -41,13 +41,39 @@ terraform -chdir=infra/terraform/platform plan -var-file=platform.tfvars -out=pl
 terraform -chdir=infra/terraform/platform apply platform.tfplan
 ```
 
+## Release
+
+Develop and test in the local version. To ship, commit, then build the
+release image of that commit and test it locally in release mode:
+
+```powershell
+uv run --no-sync python scripts/release.py build
+```
+
+```powershell
+$env:RECORDING_APP_IMAGE = "fleet-telemetry/app:<release>"
+```
+
+With the variable set, the operator tooling runs the Python services from the
+image instead of the checkout ([ADR-0062](../../docs/adr/0062-local-and-cloud-versions.md#release-one-commit-one-image)).
+Then push it, using the platform's `app_registry` output after
+`aws ecr get-login-password | docker login`:
+
+```powershell
+uv run --no-sync python scripts/release.py push --registry <app_registry>
+```
+
+The Flink package for `releases/<release>/recording-job.zip` is not built yet;
+see the ADR's code changes.
+
 ## Each demo
 
-1. Upload the Flink application ZIP to `flink-app/recording-job.zip` in the
-   data bucket, the inputs under `inputs/` and the ULog files under
-   `recordings/`. The Flink application cannot be created without the ZIP.
-2. Check the MSK version string, then create the environment. MSK takes
-   roughly half an hour.
+1. Upload the release's Flink package to `releases/<release>/recording-job.zip`
+   in the data bucket, the inputs under `inputs/` and the ULog files under
+   `recordings/`. The Flink application cannot be created without the package.
+2. Set `release` in `environment.tfvars`, check the MSK version string, then
+   create the environment. MSK takes roughly half an hour. A later apply with
+   another `release` replaces the host and redeploys the Flink package.
 
    ```powershell
    aws kafka list-kafka-versions --region eu-central-1
@@ -65,10 +91,11 @@ terraform -chdir=infra/terraform/platform apply platform.tfplan
    terraform -chdir=infra/terraform/environment apply environment.tfplan
    ```
 
-3. Release and run on the host (`aws ssm start-session --target <instance_id>`)
-   following the [operations runbook](../../docs/guides/operations-runbook.md),
-   once the cloud profile exists in the code. Forward a loopback port for
-   Grafana:
+3. The host pulls the release image at first boot and copies its source to
+   `/opt/fleet-telemetry`, with `RECORDING_APP_IMAGE` in `release.env`. Run on
+   the host (`aws ssm start-session --target <instance_id>`) following the
+   [operations runbook](../../docs/guides/operations-runbook.md), once the
+   cloud profile exists in the code. Forward a loopback port for Grafana:
 
    ```powershell
    aws ssm start-session --target <instance_id> --document-name AWS-StartPortForwardingSession --parameters "portNumber=13003,localPortNumber=13003"

@@ -53,15 +53,39 @@ operations edges differ, selected by an explicit runtime profile:
 MSK cannot be stopped, only deleted, and costs about as much idle as busy.
 The cloud version is therefore split by lifetime:
 
-- **`platform` (kept).** The archive bucket, a data bucket for the Flink
-  application package, inputs, recordings and evidence, and the monthly
-  budget. These cost cents per month and outlive every environment.
+- **`platform` (kept).** The archive bucket, a data bucket for release
+  packages, inputs, recordings and evidence, the ECR repository of release
+  images, and the monthly budget. These cost cents per month and outlive
+  every environment.
 - **`environment` (created for a demo, destroyed after).** The VPC, MSK,
   the Managed Flink application and the EC2 host.
 
 Because the archive outlives the environment, the next environment can
 rebuild its SQL state from S3. That is the independent archive and restore
 boundary the deployment plan names as the purpose of a cloud stage.
+
+### Release: one commit, one image
+
+Development and tests happen in the local version, where the checkout is
+bind-mounted and a change needs no rebuild. The cloud version only receives
+releases:
+
+- `scripts/release.py build` refuses a working tree that differs from
+  `HEAD`, builds `fleet-telemetry/app:<first 12 digits of the commit>` from
+  `git archive` of that commit (`runtime/release/Dockerfile`), and checks in
+  a container without network that every Python service imports and that the
+  image reports the same commit. The image holds the worker wheels of
+  `runtime/recording/Dockerfile`, pymavlink 2.4.50 from `uv.lock`, and the
+  source at `/workspace`. Because the context is `git archive`, private run
+  directories and credentials cannot enter it.
+- Setting `RECORDING_APP_IMAGE` runs the nine Python services of the local
+  profile from that image instead of the checkout (`compose/release.yml`), so
+  the image is tested locally before it is deployed. Flink, ClickHouse,
+  Grafana and SeaweedFS are unchanged in that mode.
+- `scripts/release.py push` pushes the image to ECR. Deploying is
+  `terraform apply -var release=<12 digits>`: the host is replaced, pulls the
+  image at first boot and copies its `/workspace` as the operator checkout,
+  and Managed Flink switches to `releases/<release>/recording-job.zip`.
 
 ### Network and access
 
@@ -75,15 +99,17 @@ boundary the deployment plan names as the purpose of a cloud stage.
 - A free S3 gateway endpoint carries S3 traffic from both subnets.
 - The operator reaches Grafana and the panel on the host's loopback through
   Session Manager port forwarding. There is no SSH key and no open port.
-  IMDSv2 is required with a hop limit of 1, so containers on bridge networks
-  cannot use the host role.
+- IMDSv2 is required. The workers run in containers and use the host role
+  for S3 and MSK, which needs a hop limit of 2; the role's scope is the
+  boundary.
 
 ### Permissions
 
 No stored passwords: every client authenticates with its IAM role.
 
-- **Host role.** Read and write the archive without delete; read
-  `inputs/` and `recordings/`; add objects under `evidence/`; create, read
+- **Host role.** Pull release images; read and write the archive without
+  delete; read `inputs/` and `recordings/`; add objects under `evidence/`;
+  create, read
   and write topics and consumer groups on the one cluster; describe, start,
   stop, update and snapshot the one Flink application; Session Manager.
 - **Flink role.** Read the application package, read and write topics and
@@ -134,23 +160,33 @@ decision.
 
 ## Code changes the cloud version needs
 
-The local version keeps working unchanged after each step, and each step
-gets its own check:
+The release image and the release mode exist (2026-12-01). The local version
+keeps working unchanged after each remaining step, and each step gets its own
+check:
 
-1. **Archive on Amazon S3.** Storage clients accept only `127.0.0.1`
-   endpoints and static keys. The cloud profile needs the regional endpoint
-   and the default credential chain, and the conditional-create behaviour of
+1. **Archive on Amazon S3.** `runtime/s3/boto_transport.py` deliberately
+   accepts only `http://127.0.0.1:<port>` endpoints, static keys, and refuses
+   ambient AWS credentials. The cloud profile needs an explicit mode with the
+   regional endpoint and the role's credentials, without weakening the local
+   refusal, and the conditional-create behaviour of
    [ADR-0021](0021-bounded-archive-format.md) and
    [ADR-0024](0024-m4-storage-compatibility.md) must be checked on S3 itself.
-2. **Kafka over TLS with IAM.** The confluent-kafka workers and the topic
-   initializer need SASL OAUTHBEARER with an MSK token provider, which adds
-   `aws-msk-iam-sasl-signer-python` to the hash-pinned worker image. The
-   Flink job needs the `aws-msk-iam-auth` JAR.
-3. **Flink job on Managed Flink.** The job reads its configuration from
-   runtime properties instead of `/evidence`, and leaves checkpoint storage
-   and restore to the service instead of `/state` and `restore_point`. It is
-   packaged as a ZIP with the [ADR-0023](0023-bounded-kafka-enumerator-backport.md)
-   connector and the IAM JAR in one dependency JAR.
+2. **Kafka over TLS with IAM.** `telemetry/continuous_connection.py` already
+   selects a topology by `format_version`; an MSK topology is added next to
+   the single-host and two-host ones. The confluent-kafka workers and the
+   topic initializer need SASL OAUTHBEARER with an MSK token provider, which
+   adds `aws-msk-iam-sasl-signer-python` to the release image.
+3. **Flink job on Managed Flink.** `runtime/pyflink/recording_job.py` builds
+   the pipeline and submits it in one function that also owns the `/state`
+   checkpoints, the restore point and the receipt files. The pipeline is
+   separated from the local submission, and a Managed Flink entry point reads
+   the run's configuration from the runtime properties. The package needs one
+   dependency JAR with the Kafka connector and `aws-msk-iam-auth`, and that
+   is the open technical question: the local job uses the relocated SQL
+   connector of [ADR-0023](0023-bounded-kafka-enumerator-backport.md), while
+   the IAM callback handler implements the unrelocated Kafka interface. The
+   JAR has to be built so that both use the same Kafka classes, and the
+   ADR-0023 enumerator backport has to stay in it.
 4. **Operations.** Status, health and the panel read the Flink job through
    the Managed Flink API and CloudWatch instead of the REST port.
 

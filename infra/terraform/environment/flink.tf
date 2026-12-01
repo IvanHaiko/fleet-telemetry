@@ -38,7 +38,7 @@ data "aws_iam_policy_document" "flink" {
   statement {
     sid       = "ReadPackage"
     actions   = ["s3:GetObject", "s3:GetObjectVersion"]
-    resources = ["${data.aws_s3_bucket.data.arn}/flink-app/*"]
+    resources = ["${data.aws_s3_bucket.data.arn}/releases/*"]
   }
 
   statement {
@@ -120,7 +120,7 @@ resource "aws_kinesisanalyticsv2_application" "recording" {
       code_content {
         s3_content_location {
           bucket_arn = data.aws_s3_bucket.data.arn
-          file_key   = var.flink_package_key
+          file_key   = "releases/${var.release}/recording-job.zip"
         }
       }
     }

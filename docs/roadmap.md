@@ -55,7 +55,7 @@ named consumer, unattended alerting, and the AWS stage (M8).
 | M5 Reliability | Accepted 2026-10-26 for the bounded synthetic profiles ([case study](case-studies/m5-reliability.md)); recording-profile faults in ADR-0053 |
 | M6 Observability and benchmarks | Open: run health and the load observation exist, no formal acceptance |
 | M7 Portfolio release | Open: follows the MVP and the fleet demonstration |
-| M8 AWS with Terraform | Started 2026-12-01: a cloud version on MSK, Managed Flink and S3 next to the local one; Terraform written and validated, not applied, application not yet ported ([ADR-0062](adr/0062-local-and-cloud-versions.md)) |
+| M8 AWS with Terraform | Started 2026-12-01: a cloud version on MSK, Managed Flink and S3 next to the local one; release image and Terraform written and validated locally, not applied, application not yet ported ([ADR-0062](adr/0062-local-and-cloud-versions.md)) |
 
 ## Keeping this file short
 

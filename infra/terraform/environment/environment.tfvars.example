@@ -1,5 +1,6 @@
 # Copy to environment.tfvars (untracked) and fill in.
 aws_account_id = "<12-digit account id>"
+release        = "<12-digit commit prefix from scripts/release.py>"
 
 # Optional overrides; the defaults are those of ADR-0062.
 # kafka_version   = "4.1.x.kraft"   # check: aws kafka list-kafka-versions

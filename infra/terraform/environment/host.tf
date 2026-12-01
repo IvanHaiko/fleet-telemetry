@@ -1,6 +1,15 @@
 # The one host: ClickHouse, Grafana, the MAVLink gateway, replay players and
-# the archive, serving and publisher workers (ADR-0062). Terraform prepares it;
-# the release and every run are runbook steps.
+# the archive, serving and publisher workers (ADR-0062). It is created for one
+# release and pulls that release's image at first boot; every run is a
+# runbook step.
+
+data "aws_ecr_repository" "app" {
+  name = "fleet-telemetry/app"
+}
+
+locals {
+  release_image = "${data.aws_ecr_repository.app.repository_url}:${var.release}"
+}
 
 data "aws_ssm_parameter" "ubuntu_noble" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
@@ -28,6 +37,23 @@ resource "aws_iam_role_policy_attachment" "session_manager" {
 }
 
 data "aws_iam_policy_document" "host" {
+  # The registry token call has no resource-level scope.
+  statement {
+    sid       = "EcrToken"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid = "PullRelease"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:GetDownloadUrlForLayer",
+    ]
+    resources = [data.aws_ecr_repository.app.arn]
+  }
+
   # Archive: conditional create and read; no delete.
   statement {
     sid       = "ListArchive"
@@ -137,12 +163,13 @@ resource "aws_instance" "host" {
 
   instance_initiated_shutdown_behavior = "stop"
 
-  # IMDSv2 only; a hop limit of 1 keeps containers on bridge networks from
-  # using the host role.
+  # IMDSv2 only. The workers run in containers and authenticate to S3 and MSK
+  # with this role, which needs a hop limit of 2; the role's scope above is
+  # the boundary.
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 1
+    http_put_response_hop_limit = 2
   }
 
   root_block_device {
@@ -158,9 +185,15 @@ resource "aws_instance" "host" {
     buildx_version     = var.buildx_version
     compose_version    = var.compose_version
     uv_version         = var.uv_version
+    region             = var.region
+    release_image      = local.release_image
   })
 
-  tags = { Name = "${local.name}-host" }
+  # A new release gets a new host. ClickHouse state on it is rebuilt from the
+  # S3 archive, the recovery boundary the cloud version exists to show.
+  user_data_replace_on_change = true
+
+  tags = { Name = "${local.name}-host", Release = var.release }
 
   # A newer Canonical AMI must not replace a running host; it applies to the
   # next environment.
