@@ -1,5 +1,28 @@
 # Local deployment and Terraform plan
 
+## Local and cloud versions, 2026-12-01
+
+The maintainer opened M8 for two versions of the pipeline: the local Compose
+version stays the reference, and a cloud version runs on Amazon MSK, Managed
+Service for Apache Flink and Amazon S3 in `eu-central-1`, with one EC2 host
+of at most 8 GiB for ClickHouse, Grafana, the source and the workers.
+[ADR-0062](adr/0062-local-and-cloud-versions.md) records the shape, the cost
+estimate, the code changes and the acceptance checks.
+
+The source under [`infra/terraform/`](../infra/terraform/README.md) follows the
+gate below: a separately bootstrapped state bucket, the S3 backend with native
+locking, pinned Terraform, provider, Kafka and host packages, provider lock
+files for Linux and Windows, and `allowed_account_ids`. A kept `platform` root
+holds the archive and data buckets and the budget; a disposable `environment`
+root holds the network, MSK, Managed Flink and the host and is destroyed after
+each demo. `terraform fmt -check` and `terraform validate` pass. No plan or
+apply has run, and no AWS resource exists. Cloud execution still needs its
+own authorization.
+
+This changes the first increment proposed below (a bucket and workload access
+only) to a complete environment, because the maintainer asked for managed
+Kafka and Flink.
+
 ## Default development installation, 2026-11-11
 
 Use [the single-machine quickstart](local-development.md) and root `compose.yaml`.

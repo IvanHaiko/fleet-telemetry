@@ -1,0 +1,5 @@
+# Copy to platform.tfvars (untracked) and fill in.
+aws_account_id     = "<12-digit account id>"
+budget_alert_email = "<address for budget alerts>"
+
+# monthly_budget_usd = "40"

@@ -1,0 +1,8 @@
+# Copy to environment.tfvars (untracked) and fill in.
+aws_account_id = "<12-digit account id>"
+
+# Optional overrides; the defaults are those of ADR-0062.
+# kafka_version   = "4.1.x.kraft"   # check: aws kafka list-kafka-versions
+# instance_type   = "c6a.xlarge"
+# ami_id          = "ami-..."       # pin to reproduce a host (output ami_id)
+# start_flink     = false

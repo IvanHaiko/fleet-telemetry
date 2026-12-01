@@ -1,0 +1,56 @@
+#!/bin/bash
+# First-boot preparation of the cloud version's host (ADR-0062): pinned
+# Docker Engine and Compose, the AWS CLI and uv. No application code,
+# credentials or data; the release is a runbook step. Failure leaves the
+# receipt absent.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+# Docker's apt repository, accepted only with its published signing key.
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+fingerprint="$(gpg --with-colons --show-keys /etc/apt/keyrings/docker.asc | awk -F: '/^fpr:/ {print $10; exit}')"
+if [ "$fingerprint" != "9DC858229FC7DD38854AE2D88D81803C0EBFCD88" ]; then
+  echo "unexpected Docker signing key: $fingerprint" >&2
+  exit 1
+fi
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+  > /etc/apt/sources.list.d/docker.list
+
+apt-get update
+apt-get install -y --no-install-recommends \
+  "docker-ce=${docker_version}" \
+  "docker-ce-cli=${docker_version}" \
+  "containerd.io=${containerd_version}" \
+  "docker-buildx-plugin=${buildx_version}" \
+  "docker-compose-plugin=${compose_version}"
+apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+usermod -aG docker ubuntu
+
+snap wait system seed.loaded
+snap install aws-cli --classic
+
+# uv for the operator environment, checked against the release's checksum.
+uv_archive="uv-x86_64-unknown-linux-gnu.tar.gz"
+uv_url="https://github.com/astral-sh/uv/releases/download/${uv_version}/$uv_archive"
+workdir="$(mktemp -d)"
+curl -fsSL -o "$workdir/$uv_archive" "$uv_url"
+curl -fsSL -o "$workdir/$uv_archive.sha256" "$uv_url.sha256"
+(cd "$workdir" && sha256sum -c "$uv_archive.sha256")
+tar -xzf "$workdir/$uv_archive" -C "$workdir"
+install -m 0755 "$workdir/uv-x86_64-unknown-linux-gnu/uv" /usr/local/bin/uv
+rm -rf "$workdir"
+
+install -d -o ubuntu -g ubuntu /opt/fleet-telemetry
+
+# Versions as installed, for the M8 apply record.
+install -d /var/lib/fleet-demo
+{
+  echo "prepared_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "docker=$(docker version --format '{{.Server.Version}}')"
+  echo "compose=$(docker compose version --short)"
+  echo "aws_cli=$(aws --version 2>&1)"
+  echo "uv=$(uv --version)"
+} > /var/lib/fleet-demo/host-receipt.txt

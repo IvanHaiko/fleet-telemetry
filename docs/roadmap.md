@@ -12,7 +12,7 @@ through one MAVLink input and flow through Kafka, Flink, an independent
 archive, ClickHouse and Grafana, with every value traceable to its source.
 Version 1 runs on one computer; an AWS deployment is an optional later stage.
 
-## Where it stands, 2026-11-17
+## Where it stands, 2026-11-19
 
 | Capability | State | Decisions |
 | --- | --- | --- |
@@ -24,19 +24,20 @@ Version 1 runs on one computer; an AWS deployment is an optional later stage.
 | Inspecting any ULog | Offline report of topics, fields, samples and supported views for any structurally valid file | [0058](adr/0058-admission-by-mapping-profile.md) |
 | Synthetic load | 100 vehicles at 5 Hz on two computers, 360,100 events reconciled | [case study](case-studies/m6-load-500-8g.md) |
 
-**MVP acceptance is open.** The final F09 run passed seven of its eight
+**The maintainer accepted the local MVP on 2026-11-19** on the recorded
+F09 and SITL results. The final F09 run passed seven of its eight
 declared conditions (disk budget failed: ClickHouse system logs, since
 bounded); the final live run passed six of eight (a health signal and a
 sampling artifact, both fixed and checked on a debug session, not on a
-repeated final run). The maintainer accepts them as recorded or asks for a
-repeat ([details](roadmap-history.md#integrated-mvp-priority-2026-11-10)).
+repeated final run). [Recorded results](roadmap-history.md#integrated-mvp-priority-2026-11-10).
 
 ## Next
 
-1. **Logs without GPS.** Show local position (`LOCAL_POSITION_NED`) on a
+**Logs without GPS.** Show local position (`LOCAL_POSITION_NED`) on a
    local-frame view for the indoor logs that have no geographic position.
-2. **A physical PX4 over a radio link.** Needs a vehicle and a telemetry
-   radio; checks link loss and the real screen latency.
+
+**On hold as of 2026-11-19:** a physical PX4 over a radio link. The planned
+checks cover link loss and screen latency using a vehicle and a telemetry radio.
 
 Only when a need appears: other autopilots such as ArduPilot (their heartbeat
 and mode encoding need a review), raw streaming of all recorded topics for a
@@ -54,7 +55,7 @@ named consumer, unattended alerting, and the AWS stage (M8).
 | M5 Reliability | Accepted 2026-10-26 for the bounded synthetic profiles ([case study](case-studies/m5-reliability.md)); recording-profile faults in ADR-0053 |
 | M6 Observability and benchmarks | Open: run health and the load observation exist, no formal acceptance |
 | M7 Portfolio release | Open: follows the MVP and the fleet demonstration |
-| M8 AWS with Terraform | Optional; needs its own purpose, budget and authorization ([deployment](deployment-and-terraform.md)) |
+| M8 AWS with Terraform | Started 2026-12-01: a cloud version on MSK, Managed Flink and S3 next to the local one; Terraform written and validated, not applied, application not yet ported ([ADR-0062](adr/0062-local-and-cloud-versions.md)) |
 
 ## Keeping this file short
 

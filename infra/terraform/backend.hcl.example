@@ -1,0 +1,3 @@
+# Copy to backend.hcl (untracked) next to this file and use the bootstrap
+# root's state_bucket output. The platform and environment roots share it.
+bucket = "fleet-telemetry-tfstate-<account-id>-eu-central-1"
