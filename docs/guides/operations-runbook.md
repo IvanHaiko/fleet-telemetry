@@ -103,6 +103,11 @@ Each vehicle contributes its last sample in each of at most 512 time buckets.
 An unknown battery value leaves a gap. For a completed session, select an
 absolute range covering its receipts to see the historical series.
 
+Cells are colored by value: red needs action, amber is close to a limit,
+green is inside it, blue is a normal state to interpret, and grey is
+*Unknown*, never a pass. The ranges and their sources are listed in
+[dashboard ranges](../reference/dashboard-ranges.md).
+
 `fleet verify` lists declaration, archive and ledger presence for every
 vehicle found in any of those sources. A vehicle without GPS can pass with
 archived heartbeat or battery events and an empty ledger file. A missing

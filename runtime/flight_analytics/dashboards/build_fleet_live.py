@@ -1,4 +1,7 @@
-"""Write the fleet dashboard template (ADR-0060): `python -m ...build_fleet_live`.
+"""Write the fleet dashboard template (ADR-0060, ranges ADR-0063).
+
+Run from the repository root:
+`python -m runtime.flight_analytics.dashboards.build_fleet_live`.
 
 The dashboard is generated so that every query carries the same reader
 limits and the database placeholder appears exactly where `live_prepare`
@@ -9,6 +12,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
+from runtime.flight_analytics.dashboards.display_ranges import (
+    ABOVE_HOME_M,
+    AGE_S,
+    ARMED,
+    BATTERY_PERCENT,
+    CONNECTION,
+    PLAYER,
+    column,
+)
 
 DATABASE = "fleet_template_db"
 SOURCE = {"type": "grafana-clickhouse-datasource", "uid": "mvp-f09-clickhouse"}
@@ -59,9 +72,10 @@ FLEET = (
     "SELECT label AS Vehicle, if(kind = 'ulog-replay', 'replay of recording', "
     "'live PX4') AS Source, connection AS Connection, "
     "ifNull(replay_status, '-') AS Player, "
-    "round(source_receipt_age_ms / 1000, 1) AS `Receipt age (s)`, "
-    "facts AS Positions, round(altitude_msl_m, 1) AS `Altitude MSL (m)`, "
-    "round(ground_speed_m_s, 1) AS `Ground speed (m/s)`, "
+    "round(source_receipt_age_ms / 1000, 1) AS `Heartbeat age (s)`, "
+    "facts AS Positions, round(altitude_msl_m, 1) AS `Alt MSL (m)`, "
+    "round(relative_altitude_m, 1) AS `Above home (m)`, "
+    "round(ground_speed_m_s, 1) AS `Speed (m/s)`, "
     "round(voltage_v, 2) AS `Voltage (V)`, "
     "round(remaining_fraction * 100) AS `Battery (%)`, "
     "multiIf(armed IS NULL, 'unknown', armed = 1, 'armed', 'disarmed') AS Armed, "
@@ -128,15 +142,68 @@ def build() -> dict[str, object]:
             2,
             "Vehicles",
             "table",
-            (0, 3, 24, 7),
+            # Header and ten small rows: every vehicle without scrolling.
+            (0, 3, 24, 13),
             [target("A", FLEET)],
-            "One row per declared vehicle, from fleet_state.",
+            "One row per declared vehicle, from fleet_state. Cell colors mark "
+            "ranges (docs/reference/dashboard-ranges.md); grey is Unknown, "
+            "never a pass.",
+            options={"showHeader": True, "cellHeight": "sm", "footer": {"show": False}},
+            fieldConfig={
+                # Fixed widths sum to 1,275 px; the table is 1,485 px wide on a
+                # 1920-pixel screen with the navigation menu docked.
+                "defaults": {"noValue": "Unknown", "custom": {"minWidth": 60}},
+                "overrides": [
+                    column("Vehicle", 125),
+                    column("Source", 150),
+                    column("Connection", 105, colors=CONNECTION),
+                    column("Player", 80, colors=PLAYER),
+                    column(
+                        "Heartbeat age (s)",
+                        130,
+                        steps=AGE_S,
+                        description="Seconds since this vehicle's last MAVLink "
+                        "HEARTBEAT reached the gateway; stale above 3 s.",
+                    ),
+                    column("Positions", 85),
+                    column(
+                        "Alt MSL (m)",
+                        100,
+                        description="GLOBAL_POSITION_INT altitude above mean sea "
+                        "level; no range, terrain is unknown.",
+                    ),
+                    column(
+                        "Above home (m)",
+                        125,
+                        steps=ABOVE_HOME_M,
+                        description="GLOBAL_POSITION_INT relative_alt: height "
+                        "above the home position, not above ground.",
+                    ),
+                    column(
+                        "Speed (m/s)",
+                        100,
+                        description="Horizontal ground speed; no range, each "
+                        "vehicle's speed limit is a parameter the telemetry "
+                        "does not carry.",
+                    ),
+                    column(
+                        "Voltage (V)",
+                        95,
+                        description="Pack voltage; no range, the cell count is "
+                        "not in the telemetry.",
+                    ),
+                    column("Battery (%)", 95, steps=BATTERY_PERCENT),
+                    column("Armed", 85, colors=ARMED),
+                    # An empty refusal means none, not an unknown value.
+                    column("Refusal", pattern=(".+", "red"), no_value="-"),
+                ],
+            },
         ),
         panel(
             3,
             "Tracks and last positions",
             "geomap",
-            (0, 10, 14, 14),
+            (0, 16, 14, 14),
             [target("A", TRACKS), target("B", LAST)],
             "One point per native second per vehicle; the larger marker is the "
             "last position while observed. No external tiles.",
@@ -216,7 +283,7 @@ def build() -> dict[str, object]:
             4,
             "Altitude MSL by vehicle",
             "timeseries",
-            (14, 10, 10, 7),
+            (14, 16, 10, 7),
             [target("A", series("altitude_msl_m"), time_series=True)],
             "Latest altitude per vehicle in each receipt-time bucket "
             "of the selected range.",
@@ -233,16 +300,20 @@ def build() -> dict[str, object]:
             5,
             "Battery remaining by vehicle",
             "timeseries",
-            (14, 17, 10, 7),
+            (14, 23, 10, 7),
             [target("A", series("remaining_fraction", " * 100"), time_series=True)],
             "Latest sample per vehicle in each receipt-time bucket of the selected "
-            "range. An unknown battery reading leaves a gap.",
+            "range. An unknown battery reading leaves a gap. Dashed lines mark "
+            "the 25 % and 75 % display boundaries.",
             fieldConfig={
                 "defaults": {
                     "noValue": "Unknown",
                     "unit": "percent",
                     "min": 0,
+                    "max": 100,
                     "displayName": "${__field.labels.vehicle}",
+                    "thresholds": BATTERY_PERCENT,
+                    "custom": {"thresholdsStyle": {"mode": "dashed"}},
                 },
                 "overrides": [],
             },
@@ -296,7 +367,7 @@ def build() -> dict[str, object]:
 
 def main() -> None:
     text = json.dumps(build(), indent=1, ensure_ascii=False) + "\n"
-    OUTPUT.write_text(text, encoding="utf-8")
+    OUTPUT.write_text(text, encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
