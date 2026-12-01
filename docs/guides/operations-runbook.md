@@ -22,6 +22,11 @@ own private directory `.local-discovery/recording-private-<run>/`.
 - Never run `docker compose down -v`, `docker volume rm` or `docker system
   prune`. The `evidence`, `state`, `kafka-data`, `archive-data` and
   `serving-data` volumes hold every earlier run.
+- Optional release mode: with `RECORDING_APP_IMAGE=fleet-telemetry/app:<release>`
+  set in the shell, every command below runs the Python services from that
+  image instead of the checkout (`compose/release.yml`). Build the image with
+  `scripts/release.py build`; the run evidence records the image of each
+  container ([ADR-0062](../adr/0062-local-and-cloud-versions.md#release-one-commit-one-image)).
 
 ## Start
 
@@ -97,6 +102,11 @@ The altitude and battery charts use the selected Grafana receipt-time range.
 Each vehicle contributes its last sample in each of at most 512 time buckets.
 An unknown battery value leaves a gap. For a completed session, select an
 absolute range covering its receipts to see the historical series.
+
+Cells are colored by value: red needs action, amber is close to a limit,
+green is inside it, blue is a normal state to interpret, and grey is
+*Unknown*, never a pass. The ranges and their sources are listed in
+[dashboard ranges](../reference/dashboard-ranges.md).
 
 `fleet verify` lists declaration, archive and ledger presence for every
 vehicle found in any of those sources. A vehicle without GPS can pass with

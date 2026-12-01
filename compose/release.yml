@@ -1,0 +1,30 @@
+# Release mode of the recording profile (ADR-0062): the Python services run
+# from the release image built by scripts/release.py instead of the checkout
+# bind-mounted at /workspace, so a local run tests the image the cloud version
+# deploys. Flink, ClickHouse, Grafana and SeaweedFS are unchanged; the Flink
+# job still comes from the checkout. The operator tooling adds this file when
+# RECORDING_APP_IMAGE is set.
+x-release: &release
+  image: ${RECORDING_APP_IMAGE:?Set RECORDING_APP_IMAGE to a release image}
+  pull_policy: never
+  build: !reset null
+  volumes: !override
+    - evidence:/evidence
+    - {type: bind, source: "${RECORDING_PRIVATE:?Run runtime/recording/prepare.py first}", target: /private, read_only: true, bind: {create_host_path: false}}
+
+# pymavlink is installed in the image, so /deps is no longer needed.
+x-mavlink: &mavlink
+  <<: *release
+  environment:
+    PYTHONPATH: /workspace
+
+services:
+  initialize: *release
+  archive-worker: *release
+  serving-worker: *release
+  publisher: *release
+  live-initialize: *release
+  live-gateway: *mavlink
+  live-archive-worker: *release
+  live-serving-worker: *release
+  replay-player: *mavlink

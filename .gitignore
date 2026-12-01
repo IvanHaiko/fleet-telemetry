@@ -25,6 +25,8 @@ __pycache__/
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfvars
+backend.hcl
 crash.log
 
 # Generated packages, editor scratch and OS metadata.

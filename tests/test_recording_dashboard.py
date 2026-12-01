@@ -4,6 +4,11 @@ import json
 import re
 from pathlib import Path
 from typing import NoReturn, cast
+from unittest.mock import ANY
+
+import pytest
+
+from runtime.flight_analytics.dashboards.display_ranges import GREY
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD = ROOT / "runtime/flight_analytics/dashboards/recording-stream.json"
@@ -300,3 +305,70 @@ def test_native_axes_unknowns_and_offline_route_preserve_recording_meaning() -> 
     # The only absolute URL is the established disabled loopback tile endpoint.
     urls = re.findall(r'https?://[^"\s]+', json.dumps(dashboard))
     assert urls == ["http://127.0.0.1:1/{z}/{x}/{y}.png"]
+
+
+@pytest.mark.parametrize(
+    "template", ["recording-stream.json", "live-sitl.json", "fleet-live.json"]
+)
+def test_colored_values_keep_their_text_and_unknown_is_never_green(
+    template: str,
+) -> None:
+    """Ranges color a value (ADR-0063); a missing one stays grey Unknown."""
+    dashboard = json.loads((DASHBOARD.parent / template).read_text(encoding="utf-8"))
+    colored = 0
+    for panel in _panels(dashboard):
+        if panel["type"] in {"text", "timeseries", "geomap"}:
+            continue  # chart threshold lines and map colors color no value
+        config = _object(panel["fieldConfig"])
+        scopes = [_object(config["defaults"])] + [
+            {
+                _text(item["id"]): item["value"]
+                for item in map(_object, _array(override["properties"]))
+            }
+            for override in map(_object, _array(config["overrides"]))
+        ]
+        for scope in scopes:
+            if "thresholds" not in scope and "mappings" not in scope:
+                continue
+            colored += 1
+            mappings = [_object(m) for m in _array(scope["mappings"])]
+            unknown = [m for m in mappings if m["type"] == "special"]
+            assert [_object(m["options"]) for m in unknown] == [
+                {
+                    "match": "null+nan",
+                    "result": {"text": "Unknown", "color": GREY, "index": ANY},
+                }
+            ]
+            for mapping in mappings:
+                if mapping["type"] == "special":
+                    continue
+                options = _object(mapping["options"])
+                results = (
+                    [_object(options["result"])]
+                    if mapping["type"] == "regex"
+                    else [_object(value) for value in options.values()]
+                )
+                assert all("text" not in result for result in results)
+    assert colored
+
+
+def test_vehicle_table_fits_a_1920_pixel_screen() -> None:
+    """All fleet columns stay visible without horizontal scrolling (ADR-0063)."""
+    dashboard = json.loads(
+        (DASHBOARD.parent / "fleet-live.json").read_text(encoding="utf-8")
+    )
+    (table,) = [p for p in _panels(dashboard) if p["title"] == "Vehicles"]
+    sql = _text(_targets(table)[0]["rawSql"]).split(" FROM ", 1)[0]
+    columns = re.findall(r" AS (`[^`]+`|\w+)", sql)
+    widths = {
+        _text(_object(override["matcher"])["options"]): item["value"]
+        for override in map(_object, _array(_object(table["fieldConfig"])["overrides"]))
+        for item in map(_object, _array(override["properties"]))
+        if item["id"] == "custom.width"
+    }
+    names = [name.strip("`") for name in columns]
+    # One flexible column (Refusal) takes what is left; the rest are fixed.
+    assert set(widths) == set(names[:-1])
+    assert sum(cast(int, width) for width in widths.values()) <= 1300
+    # A header and ten small rows: the eight-vehicle bound with margin.
+    assert cast(int, _object(table["gridPos"])["h"]) >= 13

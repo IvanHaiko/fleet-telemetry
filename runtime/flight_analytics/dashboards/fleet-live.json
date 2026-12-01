@@ -87,12 +87,12 @@
    "id": 2,
    "title": "Vehicles",
    "type": "table",
-   "description": "One row per declared vehicle, from fleet_state.",
+   "description": "One row per declared vehicle, from fleet_state. Cell colors mark ranges (docs/reference/dashboard-ranges.md); grey is Unknown, never a pass.",
    "gridPos": {
     "x": 0,
     "y": 3,
     "w": 24,
-    "h": 7
+    "h": 13
    },
    "datasource": {
     "type": "grafana-clickhouse-datasource",
@@ -108,14 +108,547 @@
      "queryType": "table",
      "editorType": "sql",
      "format": 1,
-     "rawSql": "SELECT label AS Vehicle, if(kind = 'ulog-replay', 'replay of recording', 'live PX4') AS Source, connection AS Connection, ifNull(replay_status, '-') AS Player, round(source_receipt_age_ms / 1000, 1) AS `Receipt age (s)`, facts AS Positions, round(altitude_msl_m, 1) AS `Altitude MSL (m)`, round(ground_speed_m_s, 1) AS `Ground speed (m/s)`, round(voltage_v, 2) AS `Voltage (V)`, round(remaining_fraction * 100) AS `Battery (%)`, multiIf(armed IS NULL, 'unknown', armed = 1, 'armed', 'disarmed') AS Armed, ifNull(refusal, '') AS Refusal FROM ${database}.fleet_state ORDER BY system_id SETTINGS readonly=1,max_execution_time=10,max_threads=1,max_memory_usage=268435456,max_rows_to_read=50000,max_bytes_to_read=64000000,read_overflow_mode='throw',max_result_rows=4096,max_result_bytes=4194304,result_overflow_mode='throw'"
+     "rawSql": "SELECT label AS Vehicle, if(kind = 'ulog-replay', 'replay of recording', 'live PX4') AS Source, connection AS Connection, ifNull(replay_status, '-') AS Player, round(source_receipt_age_ms / 1000, 1) AS `Heartbeat age (s)`, facts AS Positions, round(altitude_msl_m, 1) AS `Alt MSL (m)`, round(relative_altitude_m, 1) AS `Above home (m)`, round(ground_speed_m_s, 1) AS `Speed (m/s)`, round(voltage_v, 2) AS `Voltage (V)`, round(remaining_fraction * 100) AS `Battery (%)`, multiIf(armed IS NULL, 'unknown', armed = 1, 'armed', 'disarmed') AS Armed, ifNull(refusal, '') AS Refusal FROM ${database}.fleet_state ORDER BY system_id SETTINGS readonly=1,max_execution_time=10,max_threads=1,max_memory_usage=268435456,max_rows_to_read=50000,max_bytes_to_read=64000000,read_overflow_mode='throw',max_result_rows=4096,max_result_bytes=4194304,result_overflow_mode='throw'"
     }
    ],
    "fieldConfig": {
     "defaults": {
-     "noValue": "Unknown"
+     "noValue": "Unknown",
+     "custom": {
+      "minWidth": 60
+     }
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Vehicle"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 125
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Source"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 150
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Connection"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 105
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "transparent",
+           "value": null
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "observed": {
+            "color": "green",
+            "index": 0
+           },
+           "stale": {
+            "color": "red",
+            "index": 1
+           },
+           "ended": {
+            "color": "blue",
+            "index": 2
+           },
+           "unknown": {
+            "color": "#808080",
+            "index": 3
+           }
+          }
+         },
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 4
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Player"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 80
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "transparent",
+           "value": null
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "starting": {
+            "color": "blue",
+            "index": 0
+           },
+           "running": {
+            "color": "green",
+            "index": 1
+           },
+           "paused": {
+            "color": "orange",
+            "index": 2
+           },
+           "ended": {
+            "color": "blue",
+            "index": 3
+           },
+           "stopped": {
+            "color": "orange",
+            "index": 4
+           },
+           "failed": {
+            "color": "red",
+            "index": 5
+           }
+          }
+         },
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 6
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Heartbeat age (s)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       },
+       {
+        "id": "description",
+        "value": "Seconds since this vehicle's last MAVLink HEARTBEAT reached the gateway; stale above 3 s."
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "orange",
+           "value": 2
+          },
+          {
+           "color": "red",
+           "value": 3
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 0
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Positions"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 85
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Alt MSL (m)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 100
+       },
+       {
+        "id": "description",
+        "value": "GLOBAL_POSITION_INT altitude above mean sea level; no range, terrain is unknown."
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Above home (m)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 125
+       },
+       {
+        "id": "description",
+        "value": "GLOBAL_POSITION_INT relative_alt: height above the home position, not above ground."
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "orange",
+           "value": 100
+          },
+          {
+           "color": "red",
+           "value": 120
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 0
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Speed (m/s)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 100
+       },
+       {
+        "id": "description",
+        "value": "Horizontal ground speed; no range, each vehicle's speed limit is a parameter the telemetry does not carry."
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Voltage (V)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 95
+       },
+       {
+        "id": "description",
+        "value": "Pack voltage; no range, the cell count is not in the telemetry."
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Battery (%)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 95
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "red",
+           "value": null
+          },
+          {
+           "color": "orange",
+           "value": 25
+          },
+          {
+           "color": "green",
+           "value": 75
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 0
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Armed"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 85
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "transparent",
+           "value": null
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "armed": {
+            "color": "blue",
+            "index": 0
+           },
+           "disarmed": {
+            "color": "transparent",
+            "index": 1
+           },
+           "unknown": {
+            "color": "#808080",
+            "index": 2
+           }
+          }
+         },
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 3
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Refusal"
+      },
+      "properties": [
+       {
+        "id": "noValue",
+        "value": "-"
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "transparent",
+           "value": null
+          }
+         ]
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "regex",
+          "options": {
+           "pattern": ".+",
+           "result": {
+            "color": "red",
+            "index": 0
+           }
+          }
+         },
+         {
+          "type": "special",
+          "options": {
+           "match": "null+nan",
+           "result": {
+            "text": "Unknown",
+            "color": "#808080",
+            "index": 1
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-background",
+         "mode": "basic"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm",
+    "footer": {
+     "show": false
+    }
    }
   },
   {
@@ -125,7 +658,7 @@
    "description": "One point per native second per vehicle; the larger marker is the last position while observed. No external tiles.",
    "gridPos": {
     "x": 0,
-    "y": 10,
+    "y": 16,
     "w": 14,
     "h": 14
    },
@@ -277,7 +810,7 @@
    "description": "Latest altitude per vehicle in each receipt-time bucket of the selected range.",
    "gridPos": {
     "x": 14,
-    "y": 10,
+    "y": 16,
     "w": 10,
     "h": 7
    },
@@ -311,10 +844,10 @@
    "id": 5,
    "title": "Battery remaining by vehicle",
    "type": "timeseries",
-   "description": "Latest sample per vehicle in each receipt-time bucket of the selected range. An unknown battery reading leaves a gap.",
+   "description": "Latest sample per vehicle in each receipt-time bucket of the selected range. An unknown battery reading leaves a gap. Dashed lines mark the 25 % and 75 % display boundaries.",
    "gridPos": {
     "x": 14,
-    "y": 17,
+    "y": 23,
     "w": 10,
     "h": 7
    },
@@ -340,7 +873,30 @@
      "noValue": "Unknown",
      "unit": "percent",
      "min": 0,
-     "displayName": "${__field.labels.vehicle}"
+     "max": 100,
+     "displayName": "${__field.labels.vehicle}",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 25
+       },
+       {
+        "color": "green",
+        "value": 75
+       }
+      ]
+     },
+     "custom": {
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     }
     },
     "overrides": []
    }
