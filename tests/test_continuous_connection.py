@@ -236,7 +236,13 @@ def test_create_waits_for_lagging_metadata_but_never_reuses_a_topic(
     admin.describe_topics.return_value = {"topic": lagging}
     monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(module, "require_uuid_boundary", lambda: None)
-    monkeypatch.setattr("runtime.continuous.kafka.time.sleep", lambda seconds: None)
+    clock = [0.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr("runtime.continuous.kafka.time.sleep", sleep)
+    monkeypatch.setattr("runtime.continuous.kafka.time.monotonic", lambda: clock[0])
     monkeypatch.setattr(
         module,
         "importlib",
@@ -248,6 +254,26 @@ def test_create_waits_for_lagging_metadata_but_never_reuses_a_topic(
     )
     client = module.Kafka("kafka:9092", "cluster", single_host())
     assert client.create("topic")["topic_id"] == "topic-id"
+    # A cold broker with retained topics described the new topic after 15.7 s.
+    lagging.result.side_effect = [*[RuntimeError("unknown topic")] * 32, ready]
+    clock[0] = 0.0
+    assert client.create("topic")["topic_id"] == "topic-id"
+    assert clock[0] == 16.0
+    # Lag is bounded: past the deadline the last error surfaces.
+    lagging.result.side_effect = RuntimeError("unknown topic")
+    clock[0] = 0.0
+    with pytest.raises(RuntimeError, match="unknown topic"):
+        client.create("topic")
+    assert clock[0] == module.READBACK_S
+    # A configuration fault is not lag and fails without waiting.
+    lagging.result.side_effect = None
+    lagging.result.return_value = ready
+    cluster.nodes.append(SimpleNamespace(host="kafka-2", port=9092))
+    clock[0] = 0.0
+    with pytest.raises(ValueError, match="continuous_cluster_identity"):
+        client.create("topic")
+    assert clock[0] == 0.0
+    cluster.nodes.pop()
     admin.create_topics.return_value = {"topic": MagicMock()}
     admin.create_topics.return_value["topic"].result.side_effect = RuntimeError(
         "topic already exists"

@@ -13,13 +13,12 @@ import argparse
 import hashlib
 import json
 import os
-import time
 from pathlib import Path
 from secrets import token_hex
 from typing import Protocol, cast
 
 from runtime.clickhouse.transport import HttpConfig, _request
-from runtime.continuous.kafka import Consumer, Kafka, Position
+from runtime.continuous.kafka import Consumer, Kafka, Position, readback
 from runtime.continuous.recording_config import MAX_BODY, MAX_LIFETIME_SECONDS
 from runtime.continuous.recording_sql import READ_SETTINGS, RecordingSQL
 from runtime.flight_analytics.stream_prepare import load_bundle
@@ -83,14 +82,9 @@ def private_json(path: Path, value: object) -> None:
 
 def watermarks(consumer: Consumer, position: Position) -> tuple[int, int]:
     """Partition leadership can lag a new topic's metadata; retry reads only."""
-    for attempt in range(20):
-        try:
-            return consumer.get_watermark_offsets(position, timeout=5, cached=False)
-        except Exception:
-            if attempt == 19:
-                raise
-            time.sleep(0.5)
-    raise AssertionError("unreachable")
+    return readback(
+        lambda: consumer.get_watermark_offsets(position, timeout=5, cached=False)
+    )
 
 
 def create_topics(kafka: Kafka, run: str) -> Document:

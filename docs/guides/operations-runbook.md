@@ -122,6 +122,13 @@ returns only when every readiness check below passes between two snapshots
 taken `--window` seconds apart (default 20 s; `--timeout` default 300 s). On a
 timeout it prints the status screen and exits with `not_ready`.
 
+Initialization creates the run's topics and then waits up to 120 s for the
+broker to describe them and elect partition leaders. A broker that has just
+started with many retained topics can take more than 15 s. A start that
+still fails with `live_initialize_KafkaException` or
+`recording_initialize_KafkaException` has left the run's topics in place, so
+stop it and start again with a new run id.
+
 | Check | Passes when |
 | --- | --- |
 | `broker_healthy` | the Kafka container is healthy and the run's topics keep their cluster and topic IDs |

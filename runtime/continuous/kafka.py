@@ -6,6 +6,7 @@ import base64
 import importlib
 import sys
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
 from telemetry.continuous_connection import LOCAL_ENDPOINTS, parse_connection
@@ -20,6 +21,32 @@ if TYPE_CHECKING:
         Producer,
         TopicDescription,
     )
+
+
+# A cold single broker holding the topics retained from earlier runs answered
+# describe for a just-created topic after 15.7 s and then reported
+# NOT_LEADER_FOR_PARTITION (measured 2026-12-01 with about 40 retained topics).
+# The deadline leaves margin for a broker that holds more of them.
+READBACK_S = 120.0
+# Configuration faults, not metadata lag: fail without waiting.
+_FATAL = frozenset({"continuous_cluster_identity", "continuous_broker_endpoints"})
+
+
+def readback[T](read: Callable[[], T], seconds: float = READBACK_S) -> T:
+    """Retry a read of new-topic metadata until it answers or a deadline passes.
+
+    Topic creation is never retried here: an existing name must still refuse.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return read()
+        except Exception as error:
+            if (
+                isinstance(error, ValueError) and str(error) in _FATAL
+            ) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 class Position(Protocol):
@@ -138,15 +165,8 @@ class Kafka:
         )
         # An existing topic fails here, so only a fresh topic reaches the wait.
         self.admin.create_topics([new], request_timeout=5)[topic].result(6)
-        # Metadata can lag creation on a fresh broker; retry only the readback.
-        for attempt in range(20):
-            try:
-                return self.describe(topic)
-            except Exception:
-                if attempt == 19:
-                    raise
-                time.sleep(0.5)
-        raise AssertionError("unreachable")
+        # Metadata can lag creation on a cold broker; retry only the readback.
+        return readback(lambda: self.describe(topic))
 
     def client_properties(self) -> dict[str, object]:
         """Share endpoint/TLS admission across admin, consumer and producer."""
