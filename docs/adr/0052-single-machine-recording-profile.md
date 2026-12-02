@@ -185,6 +185,13 @@ archive caught up within 30 seconds.
    retries only the readback after a successful create, so an existing topic
    still refuses. The empty-topic check retries watermark reads. The `-001`
    input topic stays empty and retained.
+   *Note 2026-12-01:* both readbacks were bounded by 20 attempts, about 10 s.
+   A cold broker holding about 40 retained topics described a new topic only
+   after 15.7 s and then reported `NOT_LEADER_FOR_PARTITION`, so every cold
+   `fleet start` failed with `live_initialize_KafkaException`. Both readbacks
+   now retry until a 120 s deadline (`READBACK_S` in
+   `runtime/continuous/kafka.py`); cluster identity and endpoint mismatches
+   still fail at once.
 2. At 18:08:59 the serving reader got ClickHouse Code 439, "thread constructor
    failed". ClickHouse had reached `pids_limit: 256` at about 17:51, with 239
    global pool threads. Its tracked memory was 526 MB, so memory was not the
