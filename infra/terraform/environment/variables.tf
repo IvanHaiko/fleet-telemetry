@@ -34,9 +34,9 @@ variable "kafka_version" {
 }
 
 variable "broker_instance_type" {
-  description = "MSK broker size; two brokers, one per zone."
+  description = "MSK broker size; two brokers, one per zone. KRaft clusters need at least kafka.m5.large or kafka.m7g.large."
   type        = string
-  default     = "kafka.t3.small"
+  default     = "kafka.m7g.large"
 }
 
 variable "broker_volume_gib" {
@@ -65,7 +65,13 @@ variable "release" {
 variable "flink_python_entry" {
   description = "Python entry point inside the application ZIP."
   type        = string
-  default     = "runtime/pyflink/recording_job.py"
+  default     = "runtime/pyflink/managed_recording_job.py"
+}
+
+variable "flink_python_files" {
+  description = "Python modules for the UDF workers inside the ZIP; the service refuses them from the program."
+  type        = string
+  default     = "lib/pyflink-python.zip"
 }
 
 variable "flink_dependency_jar" {

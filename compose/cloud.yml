@@ -1,0 +1,130 @@
+# Cloud version of the recording profile on the one host (ADR-0062): ClickHouse,
+# Grafana and the F09 workers. Kafka is MSK and Flink is the Managed Flink
+# application; the archive is the platform's S3 bucket, reached through the
+# instance role. Every Python service runs from the release image.
+#
+# Paths are on the host. CLOUD_SOURCE is the release's source tree, for the
+# ClickHouse and Grafana files; CLOUD_INPUTS holds the run's bundle and
+# reference and is mounted where the private run plan names them.
+name: fleet-recording-cloud
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "2"}
+
+x-worker: &worker
+  <<: *hardened
+  image: ${RECORDING_APP_IMAGE:?Set RECORDING_APP_IMAGE to a release image}
+  pull_policy: never
+  profiles: [run]
+  # SQL is loopback-only for the workers, as in the local profile.
+  network_mode: service:serving
+  depends_on: [serving]
+  volumes:
+    - evidence:/evidence
+    - {type: bind, source: "${RECORDING_PRIVATE:?Set RECORDING_PRIVATE}", target: /private, read_only: true, bind: {create_host_path: false}}
+    - {type: bind, source: "${CLOUD_INPUTS:?Set CLOUD_INPUTS}", target: "/workspace/.local-discovery/${RECORDING_RUN_ID:?Set RECORDING_RUN_ID}", read_only: true, bind: {create_host_path: false}}
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+  mem_limit: 512m
+  cpus: 1
+  pids_limit: 128
+  restart: "no"
+
+services:
+  serving:
+    <<: *hardened
+    image: clickhouse/clickhouse-server:26.8.34.13@sha256:ed334fbfae35c4f9fa328534821280b59d1c4677df8f3cf0e950cf7501a25bde
+    user: "101:101"
+    networks:
+      default:
+        aliases: [storage]
+    environment:
+      CLICKHOUSE_USER: bootstrap
+      CLICKHOUSE_PASSWORD: ${RECORDING_CH_BOOTSTRAP_PASSWORD:?Set RECORDING_CH_BOOTSTRAP_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - serving-data:/var/lib/clickhouse
+      - {type: bind, source: "${CLOUD_SOURCE:?Set CLOUD_SOURCE}/runtime/clickhouse/limits.xml", target: /etc/clickhouse-server/config.d/limits.xml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${CLOUD_SOURCE:?Set CLOUD_SOURCE}/runtime/recording/clickhouse-concurrency.xml", target: /etc/clickhouse-server/config.d/recording-concurrency.xml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${CLOUD_SOURCE:?Set CLOUD_SOURCE}/runtime/recording/clickhouse-system-logs.xml", target: /etc/clickhouse-server/config.d/recording-system-logs.xml, read_only: true, bind: {create_host_path: false}}
+    tmpfs:
+      - /var/log/clickhouse-server:rw,noexec,nosuid,size=32m,uid=101,gid=101
+      - /etc/clickhouse-server/users.d:rw,noexec,nosuid,size=1m,uid=101,gid=101
+      - /tmp:rw,noexec,nosuid,size=64m,uid=101,gid=101
+    mem_limit: 2g
+    cpus: 1
+    pids_limit: 1024
+    stop_grace_period: 30s
+
+  grafana:
+    image: grafana/grafana:13.2.4@sha256:7b22f3edf947329d75eba7a62d9f6ea1ac1e786736813ef7a98cfb275a52e49b
+    user: "472:472"
+    depends_on: [serving]
+    environment:
+      GF_SECURITY_ADMIN_USER: recording_admin
+      GF_SECURITY_ADMIN_PASSWORD: ${RECORDING_GRAFANA_PASSWORD:?Set RECORDING_GRAFANA_PASSWORD}
+      RECORDING_GRAFANA_READER_PASSWORD: ${RECORDING_GRAFANA_READER_PASSWORD:?Set RECORDING_GRAFANA_READER_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_SERVER_ROOT_URL: http://127.0.0.1:13003/
+    # Host loopback only: reach it through a Session Manager port forward.
+    ports: ["127.0.0.1:13003:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - {type: bind, source: "${RECORDING_GRAFANA_PLUGIN:?Set RECORDING_GRAFANA_PLUGIN}", target: /var/lib/grafana/plugins/grafana-clickhouse-datasource, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${CLOUD_SOURCE:?Set CLOUD_SOURCE}/runtime/recording/grafana/datasources.yml", target: /etc/grafana/provisioning/datasources/recording.yml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${CLOUD_SOURCE:?Set CLOUD_SOURCE}/runtime/recording/grafana/dashboards.yml", target: /etc/grafana/provisioning/dashboards/recording.yml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${RECORDING_PRIVATE:?Set RECORDING_PRIVATE}/dashboards", target: /var/lib/grafana/dashboards, read_only: true, bind: {create_host_path: false}}
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+
+  initialize:
+    <<: *worker
+    command:
+      - runtime.continuous.recording_initialize
+      - --private
+      - /private
+      - --evidence
+      - /evidence
+      - --msk-bootstrap
+      - ${CLOUD_MSK_BOOTSTRAP:?Set CLOUD_MSK_BOOTSTRAP}
+      - --region
+      - ${CLOUD_REGION:?Set CLOUD_REGION}
+      - --archive-bucket
+      - ${CLOUD_ARCHIVE_BUCKET:?Set CLOUD_ARCHIVE_BUCKET}
+
+  archive-worker:
+    <<: *worker
+    command: [runtime.continuous.recording_worker, archive, --config, "/evidence/${RECORDING_RUN_ID}/config/archive.json"]
+
+  serving-worker:
+    <<: *worker
+    command: [runtime.continuous.recording_worker, serve, --config, "/evidence/${RECORDING_RUN_ID}/config/serve.json"]
+
+  publisher:
+    <<: *worker
+    command: [runtime.continuous.recording_worker, publish, --config, "/evidence/${RECORDING_RUN_ID}/config/publish.json"]
+
+  # One-off tools: `run --rm tool <module> ...` for Managed Flink job control
+  # (`runtime.recording.managed_flink`) and the SQL reconciliation.
+  tool:
+    <<: *worker
+    profiles: [tool]
+    entrypoint: [python, -P, -m]
+
+volumes:
+  serving-data:
+  grafana-data:
+  evidence:

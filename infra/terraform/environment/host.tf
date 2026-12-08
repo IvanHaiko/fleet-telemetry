@@ -88,6 +88,13 @@ data "aws_iam_policy_document" "host" {
     ]
   }
 
+  # Job configurations that the Managed Flink application reads at start.
+  statement {
+    sid       = "WriteRunConfig"
+    actions   = ["s3:PutObject"]
+    resources = ["${data.aws_s3_bucket.data.arn}/runs/*"]
+  }
+
   statement {
     sid       = "AddEvidence"
     actions   = ["s3:PutObject"]

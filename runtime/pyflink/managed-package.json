@@ -1,0 +1,35 @@
+{
+  "connector_pin": "container/connector-image-pin.json",
+  "inputs": {
+    "aws-msk-iam-auth-2.4.0-all.jar": {
+      "url": "https://repo1.maven.org/maven2/software/amazon/msk/aws-msk-iam-auth/2.4.0/aws-msk-iam-auth-2.4.0-all.jar",
+      "sha256": "b758405bd032d0aa3579eabe3fc3344da7003d723c4bb687767924450da7bbfd"
+    },
+    "kafka-clients-4.2.0.jar": {
+      "url": "https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/4.2.0/kafka-clients-4.2.0.jar",
+      "sha256": "bcf39f152c5553c2501a491fc4a73c5b0330741e8eed96a481323b8ee89738af"
+    }
+  },
+  "javac": "jdk/jdk-17.0.20.1+1/bin/javac",
+  "java": "jdk/jdk-17.0.20.1+1/bin/java",
+  "java_release": 17,
+  "handler_source": "java/MskIamCallbackHandler.java",
+  "probe_source": "java/MskIamProbe.java",
+  "jar_path": "lib/pyflink-dependencies.jar",
+  "worker_zip_path": "lib/pyflink-python.zip",
+  "worker_root_modules": [
+    "runtime/pyflink/live_operator.py",
+    "runtime/pyflink/recording_operator.py"
+  ],
+  "python_files": [
+    "fleet_telemetry.py",
+    "runtime/flight_analytics/state.py",
+    "runtime/pyflink/live_operator.py",
+    "runtime/pyflink/managed_recording_job.py",
+    "runtime/pyflink/recording_job.py",
+    "runtime/pyflink/recording_operator.py",
+    "telemetry_reader.py",
+    "ulog_integrity.py"
+  ],
+  "python_packages": ["telemetry"]
+}

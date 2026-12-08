@@ -5,6 +5,10 @@ namespace, after Kafka, SeaweedFS and ClickHouse are up. Every scope is fresh:
 existing topics, databases, run users, buckets or evidence refuse rather than
 being reused. Generated run passwords stay in the evidence volume configs.
 Rollback stops the profile and retains every volume; nothing is deleted.
+
+With `--msk-bootstrap` it initializes the cloud version instead (ADR-0062):
+topics on MSK through IAM, the platform's archive bucket through the instance
+role, and a job configuration for Managed Flink without local state paths.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
 from typing import Protocol, cast
@@ -50,6 +55,26 @@ GRAFANA_SETTINGS = {
     "max_bytes_to_read": "64000000",
     "max_result_bytes": "4194304",
 }
+
+
+@dataclass(frozen=True)
+class Cloud:
+    """The cloud version's Kafka and archive: MSK endpoints and one bucket."""
+
+    bootstrap: str
+    region: str
+    bucket: str
+    endpoints: list[str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "endpoints", self.bootstrap.split(","))
+
+    def connection(self) -> Document:
+        return {
+            "format_version": "msk-iam-kafka-v1",
+            "endpoints": self.endpoints,
+            "partitions": 12,
+        }
 
 
 class BucketAdmin(Protocol):
@@ -236,8 +261,18 @@ def create_bucket(bucket: str, keys: Document) -> None:
     )
 
 
+def cluster_id(bootstrap: str, connection: Document) -> str:
+    """MSK assigns the cluster identity; read it once and pin it in every config."""
+    probe = Kafka(bootstrap, "unknown", connection)
+    described = probe.admin.describe_cluster(request_timeout=15).result(20)
+    return string_value(cast(object, described.cluster_id))
+
+
 def initialize(
-    private: Path, evidence: Path, serving_fault_after: int | None = None
+    private: Path,
+    evidence: Path,
+    serving_fault_after: int | None = None,
+    cloud: Cloud | None = None,
 ) -> Document:
     secrets = json_object(read_bounded(private / "secrets.json", 65536))
     run_plan = json_object(read_bounded(private / "run.json", 65536))
@@ -266,7 +301,12 @@ def initialize(
     duplicate_indices = [0, len(events) // 2]
     deliveries = len(events) + len(duplicate_indices)
 
-    kafka = Kafka(string_value(CONNECTION["endpoint"]), CLUSTER_ID, CONNECTION)
+    if cloud is None:
+        connection, bootstrap = CONNECTION, string_value(CONNECTION["endpoint"])
+        kafka = Kafka(bootstrap, CLUSTER_ID, connection)
+    else:
+        connection, bootstrap = cloud.connection(), cloud.bootstrap
+        kafka = Kafka(bootstrap, cluster_id(bootstrap, connection), connection)
     sources = create_topics(kafka, run)
     database = string_value(run_plan["database"])
     roles = create_sql(
@@ -276,22 +316,40 @@ def initialize(
         database,
         string_value(secrets["grafana_reader"]),
     )
-    keys = object_value(secrets["s3"])
-    bucket = string_value(run_plan["bucket"])
-    create_bucket(bucket, object_value(keys["bootstrap"]))
-
-    storage: Document = {
-        "endpoint": S3_ENDPOINT,
-        "bucket": bucket,
-        "prefix": f"archive-v1/{run}/",
-        "writer": keys["writer"],
-        "reader": keys["reader"],
-    }
+    storage: Document
+    job_state: Document
+    if cloud is None:
+        keys = object_value(secrets["s3"])
+        bucket = string_value(run_plan["bucket"])
+        create_bucket(bucket, object_value(keys["bootstrap"]))
+        storage = {
+            "endpoint": S3_ENDPOINT,
+            "bucket": bucket,
+            "prefix": f"archive-v1/{run}/",
+            "writer": keys["writer"],
+            "reader": keys["reader"],
+        }
+        job_state = {
+            "checkpoint_directory": f"file:///state/{run}-checkpoints",
+            "job_file": f"/state/{run}-job.json",
+        }
+    else:
+        # The platform's archive bucket already exists and refuses deletes; the
+        # run's prefix is fresh because the archive store refuses overwrites.
+        bucket = cloud.bucket
+        storage = {
+            "credentials": "instance-role",
+            "region": cloud.region,
+            "bucket": bucket,
+            "prefix": f"archive-v1/{run}/",
+        }
+        # Managed Flink owns checkpoints and snapshots; there is no job file.
+        job_state = {}
     common: Document = {
         "format_version": "f09-recording-runtime-v1",
         "run_id": run,
-        "bootstrap": CONNECTION["endpoint"],
-        "kafka_connection": CONNECTION,
+        "bootstrap": bootstrap,
+        "kafka_connection": connection,
         "sources": sources,
         "bundle": str(bundle),
         "reference": run_plan["reference"],
@@ -346,10 +404,9 @@ def initialize(
             "context_sha256": context_sha256,
             "deliveries": deliveries,
             "max_age_us": 1_000_000,
-            "kafka_connection": CONNECTION,
-            "bootstrap": CONNECTION["endpoint"],
-            "checkpoint_directory": f"file:///state/{run}-checkpoints",
-            "job_file": f"/state/{run}-job.json",
+            "kafka_connection": connection,
+            "bootstrap": bootstrap,
+            **job_state,
         },
     }
     previous = os.umask(0o077)
@@ -368,7 +425,7 @@ def initialize(
         "bucket": bucket,
         "deliveries": deliveries,
         "expected_facts": expected_facts,
-        "partitions": integer_value(CONNECTION["partitions"]),
+        "partitions": integer_value(connection["partitions"]),
         "serving_fault_after_outputs": serving_fault_after,
     }
     private_json(root / "initialized.json", summary)
@@ -384,10 +441,19 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         help="test only: exit serving once after this many SQL-confirmed outputs",
     )
+    parser.add_argument("--msk-bootstrap", help="cloud version: MSK IAM endpoints")
+    parser.add_argument("--region", help="cloud version: AWS region")
+    parser.add_argument("--archive-bucket", help="cloud version: archive bucket")
     args = parser.parse_args(argv)
+    cloud_args = (args.msk_bootstrap, args.region, args.archive_bucket)
+    if any(cloud_args) and not all(cloud_args):
+        parser.error("--msk-bootstrap, --region and --archive-bucket go together")
     try:
         summary = initialize(
-            args.private, args.evidence, args.serving_fault_after_outputs
+            args.private,
+            args.evidence,
+            args.serving_fault_after_outputs,
+            Cloud(*cloud_args) if all(cloud_args) else None,
         )
     except Exception as error:
         # Trust boundary: client exceptions may embed credentials or paths.

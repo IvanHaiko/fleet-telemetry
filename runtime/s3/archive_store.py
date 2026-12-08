@@ -1,14 +1,16 @@
 """Immutable archive bytes and bounded, exact-prefix native inventory."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Protocol, cast
 
 from runtime.s3.boto_transport import (
     BotoTransport,
+    S3Client,
     _bucket,
     _sdk_errors,
     _status,
     make_client,
+    make_role_client,
 )
 from runtime.s3.immutable import (
     ImmutableStore,
@@ -111,14 +113,9 @@ class ArchiveStore(ImmutableStore):
             self._close()
 
 
-def make_archive_store(
-    endpoint: str,
-    region: str,
-    bucket: str,
-    prefix: str,
-    access_key: str,
-    secret_key: str,
-) -> ArchiveStore:
+def _store(bucket: str, prefix: str, connect: Callable[[], S3Client]) -> ArchiveStore:
+    """Validate the bucket and prefix before `connect` creates any SDK client."""
+
     class Inert:
         def put(self, key: str, body: bytes) -> None:
             raise StoreError("unsupported_profile")
@@ -131,10 +128,35 @@ def make_archive_store(
 
     inert = Inert()
     store = ArchiveStore(inert, inert, bucket=bucket, prefix=prefix)
-    client = make_client(
-        endpoint=endpoint, region=region, access_key=access_key, secret_key=secret_key
-    )
+    client = connect()
     store.transport = BotoTransport(client, bucket)
     store.listing = NativeListing(cast(Listing, client))
     store._close = client.close
     return store
+
+
+def make_archive_store(
+    endpoint: str,
+    region: str,
+    bucket: str,
+    prefix: str,
+    access_key: str,
+    secret_key: str,
+) -> ArchiveStore:
+    return _store(
+        bucket,
+        prefix,
+        lambda: make_client(
+            endpoint=endpoint,
+            region=region,
+            access_key=access_key,
+            secret_key=secret_key,
+        ),
+    )
+
+
+def make_role_archive_store(region: str, bucket: str, prefix: str) -> ArchiveStore:
+    """The cloud version's archive: Amazon S3 with the instance role (ADR-0062)."""
+    return _store(
+        bucket, prefix, lambda: make_role_client(region=region, bucket=bucket)
+    )

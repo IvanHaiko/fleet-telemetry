@@ -4,7 +4,7 @@ output "archive_bucket" {
 }
 
 output "data_bucket" {
-  description = "Bucket for releases/, inputs/, recordings/ and evidence/."
+  description = "Bucket for releases/, inputs/, recordings/, runs/ and evidence/."
   value       = module.data.bucket
 }
 

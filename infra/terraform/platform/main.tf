@@ -47,7 +47,7 @@ module "archive" {
   noncurrent_days = 30
 }
 
-# releases/<release>/ (Flink package), inputs/, recordings/ and evidence/.
+# releases/<release>/ (Flink package), inputs/, recordings/, runs/ and evidence/.
 module "data" {
   source = "../modules/private-bucket"
 

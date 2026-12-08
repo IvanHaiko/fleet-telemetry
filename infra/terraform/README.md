@@ -16,8 +16,8 @@ execution ([deployment plan](../../docs/deployment-and-terraform.md#review-valid
 | Root | Lifetime | Creates |
 | --- | --- | --- |
 | `bootstrap/` | Once; local state, untracked, kept privately | The state bucket |
-| `platform/` | Kept between demos | Archive bucket, data bucket (`flink-app/`, `inputs/`, `recordings/`, `evidence/`), monthly budget |
-| `environment/` | Created for a demo, destroyed after | VPC, MSK (2 × `kafka.t3.small`), Managed Flink application, host (`c6a.xlarge`) and their roles |
+| `platform/` | Kept between demos | Archive bucket, data bucket (`releases/`, `inputs/`, `recordings/`, `runs/`, `evidence/`), monthly budget |
+| `environment/` | Created for a demo, destroyed after | VPC, MSK (2 × `kafka.m7g.large`), Managed Flink application, host (`c6a.xlarge`) and their roles |
 
 `modules/private-bucket` is the one bucket shape all three use: private,
 versioned, SSE-S3, TLS only, never emptied or destroyed by Terraform.
@@ -63,8 +63,13 @@ Then push it, using the platform's `app_registry` output after
 uv run --no-sync python scripts/release.py push --registry <app_registry>
 ```
 
-The Flink package for `releases/<release>/recording-job.zip` is not built yet;
-see the ADR's code changes.
+`runtime/pyflink/prepare_managed_package.py` builds `recording-job.zip` in
+the WSL PyFlink runtime from the connector backport, the jars pinned in
+`runtime/pyflink/managed-package.json` and the release's source tree. Its
+entry, `runtime/pyflink/managed_recording_job.py`, reads the run's job
+configuration from `runs/<run>/job.json` in the data bucket, named by the
+application's `FleetRun` property group (`config_uri`). The tooling that
+writes both is not built yet; see the ADR's code changes.
 
 ## Each demo
 
@@ -102,7 +107,7 @@ see the ADR's code changes.
    ```
 
 4. Copy evidence to `evidence/`, then destroy the environment. It costs about
-   0.57 USD per hour while it exists.
+   0.95 USD per hour while it exists.
 
    ```powershell
    terraform -chdir=infra/terraform/environment destroy -var-file=environment.tfvars

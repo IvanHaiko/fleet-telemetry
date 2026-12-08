@@ -50,19 +50,9 @@ def validate_config(config: Document) -> None:
     if config.get("context_sha256") != hashlib.sha256(json_line(context)).hexdigest():
         raise ValueError("recording_job_context_hash")
     _integer(config.get("deliveries"), 1, MAX_EVENTS)
-    if (
-        config.get("checkpoint_directory")
-        != f"file:///state/{config['run_id']}-checkpoints"
-        or config.get("job_file") != f"/state/{config['run_id']}-job.json"
-    ):
-        raise ValueError("recording_job_state_paths")
-    # An explicit topology is required: the two-host mutual-TLS lab or the
-    # private single-broker Compose network. The legacy implicit route is refused.
-    from telemetry.continuous_connection import parse_connection
+    from telemetry.continuous_connection import bind_job_runtime
 
-    connection = parse_connection(config.get("kafka_connection"))
-    if connection is None or config.get("bootstrap") != ",".join(connection.endpoints):
-        raise ValueError("recording_job_connection")
+    bind_job_runtime(config, "recording_job")
 
 
 class RecordingOperator(KeyedProcessFunction):

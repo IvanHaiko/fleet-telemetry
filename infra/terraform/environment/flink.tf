@@ -41,6 +41,13 @@ data "aws_iam_policy_document" "flink" {
     resources = ["${data.aws_s3_bucket.data.arn}/releases/*"]
   }
 
+  # The run's job configuration, named by the FleetRun property group.
+  statement {
+    sid       = "ReadRunConfig"
+    actions   = ["s3:GetObject"]
+    resources = ["${data.aws_s3_bucket.data.arn}/runs/*"]
+  }
+
   statement {
     sid = "KafkaCluster"
     actions = [
@@ -131,6 +138,7 @@ resource "aws_kinesisanalyticsv2_application" "recording" {
         property_map = {
           python  = var.flink_python_entry
           jarfile = var.flink_dependency_jar
+          pyFiles = var.flink_python_files
         }
       }
 

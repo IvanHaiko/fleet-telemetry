@@ -1,10 +1,11 @@
-"""Explicit Kafka topologies: the two-host TLS lab or one private broker."""
+"""Explicit Kafka topologies: the two-host TLS lab, one private broker or MSK."""
 
 from __future__ import annotations
 
 import ipaddress
 import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 
@@ -42,6 +43,7 @@ class SingleHostConnection:
     partitions: int
     brokers = 1
     replication_factor = 1
+    min_insync_replicas = 1
 
     @property
     def endpoints(self) -> tuple[str, ...]:
@@ -61,6 +63,7 @@ class Connection:
     brokers = 6
     partitions = 18
     replication_factor = 2
+    min_insync_replicas = 2
     endpoints: tuple[str, ...]
     ca_file: str
     certificate_file: str
@@ -103,6 +106,64 @@ class Connection:
         }
 
 
+MSK_IAM_HANDLER = "telemetry.flink.MskIamCallbackHandler"
+_MSK_BROKER = re.compile(
+    r"b-[1-9][0-9]?\.[a-z0-9-]{1,64}\.[a-z0-9]{1,16}\.c[0-9]{1,2}"
+    r"\.kafka\.[a-z]{2}(-[a-z]+)+-[0-9]\.amazonaws\.com:9098"
+)
+
+
+@dataclass(frozen=True)
+class MskConnection:
+    """The cloud version's two-broker MSK cluster: TLS with IAM authentication.
+
+    Clients carry no password; the AWS role of the process signs each
+    connection (ADR-0062). Port 9098 is MSK's IAM listener.
+    """
+
+    endpoints: tuple[str, ...]
+    partitions: int
+    brokers = 2
+    replication_factor = 2
+    # Writes continue while MSK restarts one of the two brokers (ADR-0062).
+    min_insync_replicas = 1
+
+    @property
+    def region(self) -> str:
+        return self.endpoints[0].split(".kafka.", 1)[1].split(".", 1)[0]
+
+    def native_properties(self) -> dict[str, str]:
+        """librdkafka SASL settings; the client adds the role-signed token."""
+        return {"security.protocol": "SASL_SSL", "sasl.mechanism": "OAUTHBEARER"}
+
+    def jvm_properties(self) -> dict[str, str]:
+        """The relocated Flink SQL connector client, through the package's handler."""
+        return {
+            "security.protocol": "SASL_SSL",
+            "sasl.mechanism": "AWS_MSK_IAM",
+            "sasl.jaas.config": "software.amazon.msk.auth.iam.IAMLoginModule required;",
+            "sasl.client.callback.handler.class": MSK_IAM_HANDLER,
+        }
+
+
+def _msk(value: dict[str, object]) -> MskConnection:
+    config = _object(value, {"format_version", "endpoints", "partitions"})
+    raw = config["endpoints"]
+    if (
+        not isinstance(raw, list)
+        or len(raw) != MskConnection.brokers
+        or len(set(raw)) != len(raw)
+        or not all(
+            isinstance(e, str) and _MSK_BROKER.fullmatch(e) is not None for e in raw
+        )
+    ):
+        raise ValueError("continuous_connection_msk_endpoints")
+    partitions = config["partitions"]
+    if type(partitions) is not int or not 1 <= partitions <= 64:
+        raise ValueError("continuous_connection_partitions")
+    return MskConnection(tuple(cast(list[str], raw)), partitions)
+
+
 def _single_host(value: dict[str, object]) -> SingleHostConnection:
     config = _object(value, {"format_version", "endpoint", "partitions"})
     endpoint = config["endpoint"]
@@ -118,7 +179,9 @@ def _single_host(value: dict[str, object]) -> SingleHostConnection:
     return SingleHostConnection(endpoint, partitions)
 
 
-def parse_connection(value: object) -> Connection | SingleHostConnection | None:
+def parse_connection(
+    value: object,
+) -> Connection | SingleHostConnection | MskConnection | None:
     """Keep absent settings local; reject incomplete or downgraded split mode."""
     if value is None:
         return None
@@ -127,6 +190,8 @@ def parse_connection(value: object) -> Connection | SingleHostConnection | None:
         and value.get("format_version") == "single-host-kafka-v1"
     ):
         return _single_host(cast(dict[str, object], value))
+    if isinstance(value, dict) and value.get("format_version") == "msk-iam-kafka-v1":
+        return _msk(cast(dict[str, object], value))
     config = _object(value, {"format_version", "endpoints", "native_tls", "flink_tls"})
     if config["format_version"] != "two-host-kafka-client-v1":
         raise ValueError("continuous_connection_version")
@@ -167,6 +232,30 @@ def parse_connection(value: object) -> Connection | SingleHostConnection | None:
             for key in ("truststore_file", "keystore_file", "password_file")
         ),
     )
+
+
+def bind_job_runtime(
+    config: Mapping[str, object], prefix: str
+) -> Connection | SingleHostConnection | MskConnection:
+    """Bind a Flink job's configuration to its Kafka topology and checkpoint owner.
+
+    An explicit topology is required; the legacy implicit route is refused.
+    Locally the job owns its checkpoints under `/state`. On Managed Flink the
+    service owns checkpoints and snapshots, so a local state path is refused.
+    """
+    connection = parse_connection(config.get("kafka_connection"))
+    if connection is None or config.get("bootstrap") != ",".join(connection.endpoints):
+        raise ValueError(f"{prefix}_connection")
+    run = config.get("run_id")
+    if isinstance(connection, MskConnection):
+        if "checkpoint_directory" in config or "job_file" in config:
+            raise ValueError(f"{prefix}_state_paths")
+    elif (
+        config.get("checkpoint_directory") != f"file:///state/{run}-checkpoints"
+        or config.get("job_file") != f"/state/{run}-job.json"
+    ):
+        raise ValueError(f"{prefix}_state_paths")
+    return connection
 
 
 def flink_properties(config: dict[str, object]) -> dict[str, str]:

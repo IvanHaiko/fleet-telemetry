@@ -12,7 +12,11 @@ from runtime.clickhouse.transport import HttpConfig
 from runtime.continuous.kafka import Kafka
 from runtime.continuous.recording_sql import RecordingSQL
 from runtime.flight_analytics.stream_prepare import load_bundle
-from runtime.s3.archive_store import ArchiveStore, make_archive_store
+from runtime.s3.archive_store import (
+    ArchiveStore,
+    make_archive_store,
+    make_role_archive_store,
+)
 from telemetry.conversion_contract import (
     integer_value,
     json_line,
@@ -85,7 +89,23 @@ def kafka_client(config: Document) -> Kafka:
 
 
 def storage(config: Document, role: str) -> ArchiveStore:
+    """Open the run's archive for `role`, locally with that role's static keys.
+
+    The cloud version names the instance role instead of keys; there the
+    writer and reader share the host role, whose scope (read and write, no
+    delete) is the boundary (ADR-0062).
+    """
     settings = object_value(config["storage"])
+    if settings.get("credentials") == "instance-role":
+        require(
+            set(settings) == {"credentials", "region", "bucket", "prefix"},
+            "recording_storage_fields",
+        )
+        return make_role_archive_store(
+            string_value(settings["region"]),
+            string_value(settings["bucket"]),
+            string_value(settings["prefix"]),
+        )
     keys = object_value(settings[role])
     return make_archive_store(
         string_value(settings["endpoint"]),

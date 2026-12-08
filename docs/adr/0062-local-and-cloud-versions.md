@@ -40,7 +40,7 @@ operations edges differ, selected by an explicit runtime profile:
 
 | Concern | Local | Cloud |
 | --- | --- | --- |
-| Kafka | One KRaft broker 4.4.0 in Compose, plaintext on a private network | MSK Provisioned, 2 × `kafka.t3.small`, Kafka 4.1, TLS and IAM authentication |
+| Kafka | One KRaft broker 4.4.0 in Compose, plaintext on a private network | MSK Provisioned, 2 × `kafka.m7g.large`, Kafka 4.1, TLS and IAM authentication |
 | Flink | Session cluster in Compose; the job owns checkpoints under `/state` and chooses its restore point | Managed Flink 2.2 (Python 3.12), 1 KPU; the service owns checkpoints and snapshots |
 | Archive | SeaweedFS on loopback with static keys | Amazon S3 with the host role ([ADR-0020](0020-bounded-tests-and-s3-archive.md)) |
 | Serving and dashboards | ClickHouse and Grafana in Compose | The same images on one EC2 host |
@@ -118,8 +118,12 @@ No stored passwords: every client authenticates with its IAM role.
 
 ### Sizing
 
-- **MSK.** Two brokers are the minimum across two zones. `kafka.t3.small` is
-  AWS's development size; the fleet demo publishes about 28 events per second.
+- **MSK.** Two brokers are the minimum across two zones. The fleet demo
+  publishes about 28 events per second. `kafka.t3.small` was planned, but on
+  2026-12-07 MSK refused it for `4.1.x.kraft` (`Unsupported InstanceType`;
+  KRaft clusters start at `kafka.m5.large` or `kafka.m7g.large`). The
+  maintainer chose `kafka.m7g.large` with Kafka 4.1 KRaft over `kafka.t3.small`
+  with ZooKeeper-mode 3.9, to keep the broker close to the local 4.4 KRaft.
   Replication factor 2 with `min.insync.replicas=1` keeps writes going if one
   broker restarts.
 - **Managed Flink.** One KPU (1 vCPU, 4 GiB) with parallelism 1 matches the
@@ -132,19 +136,19 @@ No stored passwords: every client authenticates with its IAM role.
 
 ### Cost
 
-Prices are third-party or US list figures; verify them for `eu-central-1`
-against the AWS price list before the first apply.
+MSK prices are from the AWS Price List for `eu-central-1` (2026-12-07); the
+others are third-party or US list figures still to verify.
 
 | Item | While the environment exists |
 | --- | --- |
-| MSK, 2 × `kafka.t3.small` and 2 × 10 GiB | about 0.10 USD/h |
+| MSK, 2 × `kafka.m7g.large` (0.2445 USD/h each) and 2 × 10 GiB | about 0.49 USD/h |
 | Managed Flink, 2 KPU × 0.13 EUR | about 0.28 USD/h |
 | EC2 `c6a.xlarge`, public IPv4, 30 GiB gp3 | about 0.18 USD/h |
-| **Environment** | **about 0.57 USD/h** |
+| **Environment** | **about 0.95 USD/h** |
 
 With 20 demo hours and eight create-and-destroy cycles of about an hour
-each, a month costs about **17 USD**, plus cents for the platform buckets.
-An environment left running costs about **14 USD per day, 415 USD per
+each, a month costs about **28 USD**, plus cents for the platform buckets.
+An environment left running costs about **23 USD per day, 690 USD per
 month**. The account-wide budget is 40 USD per month and alerts by e-mail at
 50 % and 100 % actual and 100 % forecast. A budget alert is a notification,
 not a spending limit; `destroy` after the demo is the control.
@@ -171,24 +175,104 @@ check:
    refusal, and the conditional-create behaviour of
    [ADR-0021](0021-bounded-archive-format.md) and
    [ADR-0024](0024-m4-storage-compatibility.md) must be checked on S3 itself.
+
+   **Role client, 2026-12-07.** `make_role_client` in `boto_transport.py`
+   admits one bucket on the regional endpoint over TLS, with credentials
+   only from the EC2 instance metadata service; keys, profiles and endpoint
+   overrides in the environment are refused as locally, and the same guard
+   refuses any request to another host and any redirect. The loopback mode
+   is unchanged. A run's `storage` selects it with
+   `{"credentials": "instance-role", "region", "bucket", "prefix"}` in
+   `recording_config.storage`, which the recording and live workers share;
+   writer and reader then use the host role, whose scope is the boundary.
+   With boto3 1.43.117 and a stubbed metadata service, a PUT goes to
+   `https://<bucket>.s3.eu-central-1.amazonaws.com/` with `If-None-Match: *`,
+   an `eu-central-1/s3` signature and the role's session token.
 2. **Kafka over TLS with IAM.** `telemetry/continuous_connection.py` already
    selects a topology by `format_version`; an MSK topology is added next to
    the single-host and two-host ones. The confluent-kafka workers and the
    topic initializer need SASL OAUTHBEARER with an MSK token provider, which
    adds `aws-msk-iam-sasl-signer-python` to the release image.
+
+   **Kafka clients, 2026-12-07.** The `msk-iam-kafka-v1` topology gives
+   librdkafka `SASL_SSL` and `OAUTHBEARER`; `runtime/continuous/kafka.py`
+   adds an `oauth_cb` from `runtime/continuous/msk_token.py`, which signs
+   with `aws-msk-iam-sasl-signer-python` 1.0.2 and the same
+   metadata-service-only provider as the S3 role client. The signer and
+   Click, its declared dependency, are hash-pinned in
+   `runtime/recording/worker-requirements.txt`, which the release image
+   installs. New MSK topics get replication 2 and `min.insync.replicas` 1,
+   as sized above. With a stubbed metadata service the callback returns a
+   presigned `kafka-cluster:Connect` request for
+   `kafka.eu-central-1.amazonaws.com` with the role's session token and a
+   900 s expiry; MSK's acceptance is checked on the first cloud run.
+
+   **Conditional create on S3, 2026-12-07.** In the data bucket
+   (`eu-central-1`, versioned), a PUT with `If-None-Match: *` created
+   `evidence/s3-conditional-check/20261207/object-a.bin`; two later PUTs of
+   different bytes to the same key returned HTTP 412 `PreconditionFailed`,
+   the object still read back as the first 5 bytes, and the key kept one
+   version. That is the status `ImmutableStore` treats as an existing
+   object. Concurrent creates (S3 may answer 409) were not exercised;
+   `ImmutableStore` already retries 409 and then reads the object back.
 3. **Flink job on Managed Flink.** `runtime/pyflink/recording_job.py` builds
    the pipeline and submits it in one function that also owns the `/state`
    checkpoints, the restore point and the receipt files. The pipeline is
    separated from the local submission, and a Managed Flink entry point reads
    the run's configuration from the runtime properties. The package needs one
-   dependency JAR with the Kafka connector and `aws-msk-iam-auth`, and that
-   is the open technical question: the local job uses the relocated SQL
-   connector of [ADR-0023](0023-bounded-kafka-enumerator-backport.md), while
-   the IAM callback handler implements the unrelocated Kafka interface. The
-   JAR has to be built so that both use the same Kafka classes, and the
-   ADR-0023 enumerator backport has to stay in it.
-4. **Operations.** Status, health and the panel read the Flink job through
+   dependency JAR with the Kafka connector and `aws-msk-iam-auth`. The local
+   job uses the relocated SQL connector of
+   [ADR-0023](0023-bounded-kafka-enumerator-backport.md), while the IAM
+   callback handler implements the unrelocated Kafka interface; the relocated
+   producer rejects it with a `ClassCastException`.
+
+   **Dependency JAR, 2026-12-07.** `runtime/pyflink/java/MskIamCallbackHandler.java`
+   implements the relocated interface and delegates to the library's handler;
+   the interface's methods take only JDK types, so nothing crosses between
+   the two Kafka namespaces. `runtime/pyflink/prepare_managed_package.py`
+   merges the connector backport (byte-identical to the local image's,
+   `patched_sha256` in `connector-image-pin.json`), `aws-msk-iam-auth`
+   2.4.0-all, `kafka-clients` 4.2.0 (the version the connector relocates; the
+   library's handler and SASL client need its interface and one exception)
+   and the handler into `lib/pyflink-dependencies.jar`, and zips it with the
+   job's Python sources as `recording-job.zip`. Inputs are hash-pinned in
+   `managed-package.json`; two builds give the same package. An offline probe
+   (`MskIamProbe.java`, placeholder credentials) constructs the relocated
+   producer with the job's MSK IAM properties and gets a signed `AWS_MSK_IAM`
+   first message from the SASL client; with the library's handler named
+   directly, the same producer fails. A broker's acceptance is checked only
+   against MSK.
+
+   **Entry point, 2026-12-07.** `recording_job.build_pipeline` builds the
+   graph, names and UIDs for both versions; `run` stays the local submission
+   with its `/state` checkpoints and receipts. `managed_recording_job.py` is
+   the package's entry: it reads the run's job configuration from
+   `s3://<data bucket>/runs/<run>/job.json`, named by the `FleetRun`
+   property group's `config_uri`, through Flink's file system. A file was
+   chosen over property values because a job configuration carries the
+   recording context and exceeds one property value (a minimal test
+   configuration is 3 KB). The configuration must use the new
+   `msk-iam-kafka-v1` topology (two brokers on port 9098, replication 2), its
+   brokers must equal the `FleetKafka` group's, and it must not name a local
+   checkpoint path; the service owns checkpoints, snapshots and restarts. The
+   Flink role may read `runs/*` and the host role may write it. PyFlink
+   2.2.1 builds the graph with an MSK configuration and the dependency jar;
+   reading the object through the service's S3 file system and starting on
+   Managed Flink are checked only on the first cloud start.4. **Operations.** Status, health and the panel read the Flink job through
    the Managed Flink API and CloudWatch instead of the REST port.
+
+   **Job control, 2026-12-07.** `runtime/recording/managed_flink.py` writes a
+   run's job configuration once to `runs/<run>/job.json`, names it in
+   `FleetRun` while keeping Terraform's property groups, and starts the
+   application without restoring a snapshot, so no state of an earlier run
+   enters. `resume` restores the latest snapshot only while `FleetRun` still
+   names the same run; `stop` lets the service snapshot first. It uses the
+   instance role only. Still open: a cloud Compose profile for the host
+   (ClickHouse, Grafana, workers, gateway and players without the local
+   Kafka, Flink and SeaweedFS, whose network namespace the workers and
+   ClickHouse share locally), a cloud initializer that creates MSK topics
+   and writes the MSK, role-storage job and worker configurations, and the
+   panel's status through this module and CloudWatch.
 
 ## What the cloud version must establish
 
@@ -200,6 +284,87 @@ check:
 3. A new environment that rebuilds SQL from the S3 archive of an earlier one.
 4. Plan and apply records, a second plan without changes, a denied request
    outside each role's scope, and a teardown with a residual-resource check.
+
+### First cloud check, 2026-12-07
+
+One environment (MSK 2 × `kafka.m7g.large`, Kafka `4.1.x.kraft`; Managed
+Flink 2.2; host `c6a.xlarge`) ran the uncommitted working tree on commit
+`82fbb92`. There was no release image: the host built one from that tree's
+source in `inputs/`, so its first-boot receipt is absent. The fixtures of
+`tests/test_recording_runtime.py` stood in for a recording.
+
+- **MSK through IAM from Python.** In the host's container, with the
+  instance role only, librdkafka authenticated with the OAUTHBEARER token,
+  `Kafka.describe` found the two brokers on port 9098, and both run topics
+  were created with 12 partitions.
+- **Archive through the role.** An empty inventory of a new prefix and a
+  missing object read as missing, on the regional TLS endpoint.
+- **Job control.** `managed_flink.py start` on the host wrote
+  `runs/authored-runtime/job.json` once, set `FleetRun` beside Terraform's
+  groups, and started without restoring.
+- **The job on Managed Flink.** It read its configuration from S3, connected
+  to MSK through the IAM callback handler, and turned 10 published events
+  into 6 facts equal to `process_events` on the same input
+  (`sha256 69125583…` for both). This is check 1 for fixture input only,
+  not yet for an F09 interval or a fleet session.
+- **Stop.** `managed_flink.py stop` left the application `READY` with one
+  service snapshot.
+
+The first two starts failed and changed the package:
+
+- The package lacked modules that `telemetry` imports
+  (`runtime/flight_analytics/state.py`, `fleet_telemetry.py`,
+  `telemetry_reader.py`). The builder now imports the entry from the
+  extracted package alone, and the operators from the worker zip alone,
+  before it writes the record.
+- The service refuses program-set `python.files`, Python bundle size and
+  time, `table.exec.resource.default-parallelism` and the buffer timeout
+  (`MutatedConfigurationException`). Those stay in the local `run`; the
+  workers' modules come from `lib/pyflink-python.zip` in the `pyFiles` run
+  option, which Terraform now sets. That zip gets empty `__init__.py` files
+  for namespace packages, which zipimport does not find. The UID settings
+  were accepted, so graph UIDs match the local job.
+
+Not established: a restart from the snapshot (check 2), SQL and Grafana on
+the host, and an F09 or fleet run. After `terraform destroy` the environment state
+was empty and no MSK cluster, Flink application, instance, NAT gateway,
+Elastic IP, network interface, endpoint or volume remained; the buckets and
+the ECR repository of the platform root stayed.
+
+### Complete F09 with a snapshot restart, 2026-12-08
+
+A second environment ran the complete F09 flight (`f09-cloud-20261208-01`,
+39,758 events plus the two declared repeats, 21,054 expected facts) through
+the cloud profile `compose/cloud.yml`: ClickHouse, Grafana and the F09 workers
+on the host, from an image built there from the working tree's source, with
+`recording_initialize --msk-bootstrap … --region … --archive-bucket …`
+creating the MSK topics and an instance-role archive scope. Bundle, reference,
+private scope and Grafana plugin were prepared locally as for a local run and
+copied through `inputs/` in the data bucket; the private scope therefore
+passed through S3 for this throwaway host.
+
+- After 10,088 facts were SQL-visible, `managed_flink.py stop` took the
+  service snapshot; publication continued into MSK while the job was stopped.
+  `managed_flink.py resume` restarted it with `RESTORE_FROM_LATEST_SNAPSHOT`.
+- Publisher, archive and serving workers finished; 4,659 archive objects
+  were written under `archive-v1/f09-cloud-20261208-01/`.
+- `recording_reconcile`: 21,054 SQL facts in 21,054 physical rows, fact hash
+  set equal to the reference (`5659a5d1…`), no conflicting or repeated
+  events, 21,054 output-topic records and no repeated output range: the stop
+  was a clean snapshot, not a failure, so nothing was re-emitted.
+- Grafana, reached through a Session Manager port forward to its loopback
+  port, showed the completed run with every health check at zero violations.
+
+Corrections found on the way: a plugin directory packed on Windows lost the
+executable mode of `gpx_clickhouse_*`, so Grafana could not start it; the host
+step now restores it.
+
+Not established: recovery from a failure rather than a requested stop, the
+release image from ECR at first boot, and a fleet session.
+
+After `terraform destroy` the environment state was again empty with no
+MSK cluster, Flink application, instance, NAT gateway, Elastic IP, network
+interface, endpoint or volume left.
 
 Open risks to resolve on the way:
 
@@ -234,7 +399,7 @@ Open risks to resolve on the way:
 ## Consequences
 
 The project gains a cloud version that reviewers recognise (MSK, Managed
-Flink, S3, IAM, Terraform), at about 17 USD per month of demos, while the
+Flink, S3, IAM, Terraform), at about 28 USD per month of demos, while the
 local version stays the reference and the default. The two versions share
 every contract, so a difference in facts is a defect, not a configuration
 choice. The price is a second set of transport and operations edges to keep

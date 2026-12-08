@@ -11,7 +11,10 @@ from runtime.continuous import kafka as module
 from telemetry.continuous_connection import (
     LOCAL_ENDPOINTS,
     LOCAL_FLINK_BOOTSTRAP,
+    MSK_IAM_HANDLER,
     Connection,
+    MskConnection,
+    bind_job_runtime,
     flink_properties,
     parse_connection,
     source_options,
@@ -280,3 +283,65 @@ def test_create_waits_for_lagging_metadata_but_never_reuses_a_topic(
     )
     with pytest.raises(RuntimeError, match="already exists"):
         client.create("topic")
+
+
+def msk() -> dict[str, object]:
+    return {
+        "format_version": "msk-iam-kafka-v1",
+        "endpoints": [
+            f"b-{n}.fleettelemetry.ab12cd.c2.kafka.eu-central-1.amazonaws.com:9098"
+            for n in (1, 2)
+        ],
+        "partitions": 12,
+    }
+
+
+def test_msk_topology_signs_with_iam_and_leaves_checkpoints_to_the_service() -> None:
+    """The cloud job authenticates by role and must not name a local state path."""
+    config = msk()
+    jvm = flink_properties({"kafka_connection": config})
+    assert jvm["bootstrap.servers"] == ",".join(cast(list[str], config["endpoints"]))
+    assert (jvm["security.protocol"], jvm["sasl.mechanism"]) == (
+        "SASL_SSL",
+        "AWS_MSK_IAM",
+    )
+    assert jvm["sasl.client.callback.handler.class"] == MSK_IAM_HANDLER
+    parsed = parse_connection(config)
+    assert isinstance(parsed, MskConnection)
+    assert parsed.native_properties() == {
+        "security.protocol": "SASL_SSL",
+        "sasl.mechanism": "OAUTHBEARER",
+    }
+    assert (parsed.region, parsed.min_insync_replicas) == ("eu-central-1", 1)
+    job: dict[str, object] = {
+        "run_id": "run",
+        "kafka_connection": config,
+        "bootstrap": jvm["bootstrap.servers"],
+    }
+    assert bind_job_runtime(job, "recording_job") == parsed
+    local = {
+        "checkpoint_directory": "file:///state/run-checkpoints",
+        "job_file": "/state/run-job.json",
+    }
+    with pytest.raises(ValueError, match="recording_job_state_paths"):
+        bind_job_runtime({**job, **local}, "recording_job")
+    single = {"kafka_connection": single_host(), "bootstrap": "kafka:9092"}
+    assert bind_job_runtime({"run_id": "run", **single, **local}, "live_job")
+    with pytest.raises(ValueError, match="live_job_state_paths"):
+        bind_job_runtime({"run_id": "run", **single}, "live_job")
+
+
+@pytest.mark.parametrize(
+    "endpoints",
+    [
+        ["b-1.fleettelemetry.ab12cd.c2.kafka.eu-central-1.amazonaws.com:9092"],
+        ["b-1.fleettelemetry.ab12cd.c2.kafka.eu-central-1.amazonaws.com:9098"] * 2,
+        [
+            "kafka:9098",
+            "b-2.fleettelemetry.ab12cd.c2.kafka.eu-central-1.amazonaws.com:9098",
+        ],
+    ],
+)
+def test_msk_topology_refuses_other_brokers(endpoints: list[str]) -> None:
+    with pytest.raises(ValueError, match="continuous_connection_msk_endpoints"):
+        parse_connection({**msk(), "endpoints": endpoints})

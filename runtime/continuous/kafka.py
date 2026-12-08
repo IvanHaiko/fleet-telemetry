@@ -9,7 +9,12 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
-from telemetry.continuous_connection import LOCAL_ENDPOINTS, parse_connection
+from runtime.continuous.msk_token import msk_token_callback
+from telemetry.continuous_connection import (
+    LOCAL_ENDPOINTS,
+    MskConnection,
+    parse_connection,
+)
 from telemetry.kafka_compat import require_uuid_boundary
 from telemetry.kafka_protocols import Error as Error
 
@@ -160,7 +165,9 @@ class Kafka:
                 "cleanup.policy": "delete",
                 "retention.ms": "-1",
                 "retention.bytes": "-1",
-                "min.insync.replicas": str(self.replication),
+                "min.insync.replicas": str(
+                    self.connection.min_insync_replicas if self.connection else 2
+                ),
             },
         )
         # An existing topic fails here, so only a fresh topic reaches the wait.
@@ -170,10 +177,13 @@ class Kafka:
 
     def client_properties(self) -> dict[str, object]:
         """Share endpoint/TLS admission across admin, consumer and producer."""
-        return {
+        properties: dict[str, object] = {
             "bootstrap.servers": self.bootstrap,
             **(self.connection.native_properties() if self.connection else {}),
         }
+        if isinstance(self.connection, MskConnection):
+            properties["oauth_cb"] = msk_token_callback(self.connection.region)
+        return properties
 
     def consumer(self, group: str) -> Consumer:
         return self.sdk.Consumer(

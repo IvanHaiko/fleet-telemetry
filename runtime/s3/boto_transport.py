@@ -1,4 +1,8 @@
-"""Explicit local-only SDK boundary for the pinned low-level S3 client."""
+"""Explicit SDK boundary for the pinned low-level S3 client.
+
+Locally only a loopback endpoint with static keys is admitted; the cloud
+version uses one bucket on the regional endpoint with the instance role.
+"""
 
 import importlib
 import os
@@ -51,9 +55,25 @@ class _Session(Protocol):
 class _Boto(Protocol):
     __version__: str
 
-    def Session(
-        self, *, aws_access_key_id: str, aws_secret_access_key: str, region_name: str
-    ) -> _Session: ...
+    def Session(self, **kwargs: object) -> _Session: ...
+
+
+class _CoreSession(Protocol):
+    def register_component(self, name: str, component: object) -> None: ...
+
+
+class _CoreSessionModule(Protocol):
+    def get_session(self) -> _CoreSession: ...
+
+
+class _CredentialsModule(Protocol):
+    def CredentialResolver(self, providers: list[object]) -> object: ...
+
+    def InstanceMetadataProvider(self, *, iam_role_fetcher: object) -> object: ...
+
+
+class _UtilsModule(Protocol):
+    def InstanceMetadataFetcher(self, *, timeout: int, num_attempts: int) -> object: ...
 
 
 class _ConfigModule(Protocol):
@@ -147,6 +167,17 @@ def _refuse_ambient_aws() -> None:
         raise StoreError("unsupported_profile")
 
 
+def _pinned_sdk() -> _Boto:
+    boto = cast(_Boto, importlib.import_module("boto3"))
+    core = importlib.import_module("botocore")
+    if (
+        boto.__version__ != "1.43.117"
+        or getattr(core, "__version__", None) != "1.43.117"
+    ):
+        raise StoreError("unsupported_profile")
+    return boto
+
+
 def make_client(
     *, endpoint: str, region: str, access_key: str, secret_key: str
 ) -> S3Client:
@@ -161,13 +192,7 @@ def make_client(
         ):
             raise StoreError("invalid_format")
     _refuse_ambient_aws()
-    boto = cast(_Boto, importlib.import_module("boto3"))
-    core = importlib.import_module("botocore")
-    if (
-        boto.__version__ != "1.43.117"
-        or getattr(core, "__version__", None) != "1.43.117"
-    ):
-        raise StoreError("unsupported_profile")
+    boto = _pinned_sdk()
     config_module = cast(_ConfigModule, importlib.import_module("botocore.config"))
     config = config_module.Config(
         retries={"total_max_attempts": 1, "mode": "standard"},
@@ -197,16 +222,85 @@ def make_client(
         use_ssl=False,
     )
 
+    _guard(client, "http", endpoint.removeprefix("http://"))
+    return client
+
+
+_REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[1-9]")
+
+
+def instance_role_provider() -> object:
+    """A credential provider that reads only the EC2 instance metadata service.
+
+    The cloud version's S3 and MSK clients share it, so neither can pick up
+    keys from another source. The caller refuses ambient AWS settings first.
+    """
+    credentials = cast(
+        _CredentialsModule, importlib.import_module("botocore.credentials")
+    )
+    utils = cast(_UtilsModule, importlib.import_module("botocore.utils"))
+    return credentials.InstanceMetadataProvider(
+        iam_role_fetcher=utils.InstanceMetadataFetcher(timeout=2, num_attempts=2)
+    )
+
+
+def make_role_client(*, region: str, bucket: str) -> S3Client:
+    """The cloud version's client: one bucket, regional HTTPS, the instance role.
+
+    Credentials come only from the EC2 instance metadata service (IMDSv2, hop
+    limit 2 for containers); keys, profiles and endpoint overrides in the
+    environment are refused as locally. Every request must go to the
+    bucket's virtual-hosted regional endpoint over TLS (ADR-0062).
+    """
+    if not isinstance(region, str) or _REGION.fullmatch(region) is None:
+        raise StoreError("invalid_format")
+    _bucket(bucket)
+    _refuse_ambient_aws()
+    boto = _pinned_sdk()
+    core_session = cast(
+        _CoreSessionModule, importlib.import_module("botocore.session")
+    ).get_session()
+    core_session.register_component(
+        "credential_provider",
+        cast(
+            _CredentialsModule, importlib.import_module("botocore.credentials")
+        ).CredentialResolver([instance_role_provider()]),
+    )
+    config_module = cast(_ConfigModule, importlib.import_module("botocore.config"))
+    config = config_module.Config(
+        retries={"total_max_attempts": 1, "mode": "standard"},
+        connect_timeout=2,
+        read_timeout=5,
+        signature_version="s3v4",
+        s3={"addressing_style": "virtual", "use_accelerate_endpoint": False},
+        proxies={},
+        use_fips_endpoint=False,
+        use_dualstack_endpoint=False,
+        ignore_configured_endpoint_urls=True,
+        request_checksum_calculation="when_required",
+        response_checksum_validation="when_required",
+    )
+    client = boto.Session(botocore_session=core_session, region_name=region).client(
+        "s3",
+        endpoint_url=f"https://s3.{region}.amazonaws.com",
+        region_name=region,
+        config=config,
+        use_ssl=True,
+        verify=True,
+    )
+    _guard(client, "https", f"{bucket}.s3.{region}.amazonaws.com")
+    return client
+
+
+def _guard(client: S3Client, scheme: str, netloc: str) -> None:
+    """Refuse any request to another endpoint and any redirect the SDK would follow."""
+
     def guard_send(request: object, **kwargs: object) -> None:
         url: object = getattr(request, "url", None)
         if not isinstance(url, str):
             raise RequestFailure(400, "invalid request endpoint")
         parsed = urlsplit(url)
-        if (
-            parsed.scheme != "http"
-            or parsed.netloc != endpoint.removeprefix("http://")
-            or parsed.fragment
-        ):
+        if parsed.scheme != scheme or parsed.netloc != netloc or parsed.fragment:
             raise RequestFailure(400, "endpoint change refused")
 
     def guard_redirect(response: object = None, **kwargs: object) -> None:
@@ -232,7 +326,6 @@ def make_client(
 
     client.meta.events.register_first("before-send.s3", guard_send)
     client.meta.events.register_first("needs-retry.s3", guard_redirect)
-    return client
 
 
 class BotoTransport:
