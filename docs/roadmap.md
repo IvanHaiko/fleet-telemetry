@@ -10,9 +10,10 @@ with every acceptance criterion and status ledger, are kept verbatim in the
 A local fleet telemetry monitor. Recorded flights and live PX4 vehicles enter
 through one MAVLink input and flow through Kafka, Flink, an independent
 archive, ClickHouse and Grafana, with every value traceable to its source.
-Version 1 runs on one computer; an AWS deployment is an optional later stage.
+Version 1 runs on one computer; a cloud version runs the same pipeline on
+managed AWS services for demos.
 
-## Where it stands, 2026-11-19
+## Where it stands, 2026-12-10
 
 | Capability | State | Decisions |
 | --- | --- | --- |
@@ -23,6 +24,7 @@ Version 1 runs on one computer; an AWS deployment is an optional later stage.
 | Run health | Every signal with a threshold and `ok`/`warn`/`fail`/`unknown`; SQL quality checks; which stage stopped and why; no unattended alerting | [0056](adr/0056-run-health-without-a-monitoring-stack.md), [0059](adr/0059-explaining-stalled-values.md) |
 | Inspecting any ULog | Offline report of topics, fields, samples and supported views for any structurally valid file | [0058](adr/0058-admission-by-mapping-profile.md) |
 | Synthetic load | 100 vehicles at 5 Hz on two computers, 360,100 events reconciled | [case study](case-studies/m6-load-500-8g.md) |
+| Cloud version on AWS | Complete F09 on MSK, Managed Flink and S3 with a snapshot restart; the same 21,054 facts by content hash as the local reference; environment destroyed after each run. Fleet session, recovery from failure and the release image at first boot not verified | [0062](adr/0062-local-and-cloud-versions.md#complete-f09-with-a-snapshot-restart-2026-12-08) |
 
 **The maintainer accepted the local MVP on 2026-11-19** on the recorded
 F09 and SITL results. The final F09 run passed seven of its eight
@@ -41,7 +43,7 @@ checks cover link loss and screen latency using a vehicle and a telemetry radio.
 
 Only when a need appears: other autopilots such as ArduPilot (their heartbeat
 and mode encoding need a review), raw streaming of all recorded topics for a
-named consumer, unattended alerting, and the AWS stage (M8).
+named consumer, and unattended alerting.
 
 ## Milestones
 
@@ -55,7 +57,7 @@ named consumer, unattended alerting, and the AWS stage (M8).
 | M5 Reliability | Accepted 2026-10-26 for the bounded synthetic profiles ([case study](case-studies/m5-reliability.md)); recording-profile faults in ADR-0053 |
 | M6 Observability and benchmarks | Open: run health and the load observation exist, no formal acceptance |
 | M7 Portfolio release | Open: follows the MVP and the fleet demonstration |
-| M8 AWS with Terraform | Started 2026-12-01: a cloud version on MSK, Managed Flink and S3 next to the local one; release image and Terraform written and validated locally, not applied, application not yet ported ([ADR-0062](adr/0062-local-and-cloud-versions.md)) |
+| M8 AWS with Terraform | In progress: the recording profile runs on MSK, Managed Flink and S3; one complete F09 run reconciled on 2026-12-08 and the environment destroyed after it. Open: a fleet session, recovery from failure and the release image from ECR ([ADR-0062](adr/0062-local-and-cloud-versions.md)) |
 
 ## Keeping this file short
 

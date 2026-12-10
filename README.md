@@ -76,6 +76,11 @@ Component boundaries and delivery semantics are in
   only what its file contains. In a four-file run, all 335 sent positions
   matched the archive by identity and content, and SQL matched the archive
   rebuild. [Fleet demonstration](docs/adr/0060-recorded-flights-as-virtual-vehicles.md#four-file-demonstration-2026-11-17)
+- **Runs on AWS as well.** The same code runs on Amazon MSK, Managed Flink
+  and S3, with ClickHouse and Grafana on one EC2 host; Terraform creates the
+  environment for a demo and destroys it afterwards. The complete F09 flight,
+  with a Flink snapshot restart halfway through, produced the same 21,054
+  facts by content hash as the local reference. [Cloud version](docs/adr/0062-local-and-cloud-versions.md#complete-f09-with-a-snapshot-restart-2026-12-08)
 
 The [roadmap](docs/roadmap.md) has the current state and the order of work.
 
@@ -168,8 +173,9 @@ current values. Synthetic data.*
 ## Status
 
 A working local research prototype, not a production system. Not covered:
-physical vehicles and radio links, broker and host failures, unattended
-alerting and any cloud deployment.
+physical vehicles and radio links, broker and host failures, and unattended
+alerting. The cloud version has run one complete flight, not yet a fleet
+session or a recovery from failure.
 
 ## Development
 
