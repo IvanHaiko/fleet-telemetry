@@ -1,5 +1,6 @@
 # Cloud version of the recording profile on the one host (ADR-0062): ClickHouse,
-# Grafana and the F09 workers. Kafka is MSK and Flink is the Managed Flink
+# Grafana and the F09 workers, or the fleet session's gateway, workers and
+# replay players. Kafka is MSK and Flink is the Managed Flink
 # application; the archive is the platform's S3 bucket, reached through the
 # instance role. Every Python service runs from the release image.
 #
@@ -116,6 +117,52 @@ services:
   publisher:
     <<: *worker
     command: [runtime.continuous.recording_worker, publish, --config, "/evidence/${RECORDING_RUN_ID}/config/publish.json"]
+
+  # Fleet session (ADR-0060) on the same host: start the services one by one
+  # with `--profile fleet up -d --no-deps`, as the local `fleet start` does.
+  # The gateway and the players share the serving namespace, so MAVLink
+  # reaches the gateway on loopback; pymavlink is in the release image.
+  live-initialize:
+    <<: *worker
+    profiles: [fleet]
+    command:
+      - runtime.continuous.live_initialize
+      - --private
+      - /private
+      - --evidence
+      - /evidence
+      - --msk-bootstrap
+      - ${CLOUD_MSK_BOOTSTRAP:?Set CLOUD_MSK_BOOTSTRAP}
+      - --region
+      - ${CLOUD_REGION:?Set CLOUD_REGION}
+      - --archive-bucket
+      - ${CLOUD_ARCHIVE_BUCKET:?Set CLOUD_ARCHIVE_BUCKET}
+
+  live-gateway:
+    <<: *worker
+    profiles: [fleet]
+    mem_limit: 256m
+    command: [runtime.continuous.live_worker, gateway, --config, "/evidence/${RECORDING_RUN_ID}/config/gateway.json"]
+
+  live-archive-worker:
+    <<: *worker
+    profiles: [fleet]
+    command: [runtime.continuous.live_worker, archive, --config, "/evidence/${RECORDING_RUN_ID}/config/archive.json"]
+
+  live-serving-worker:
+    <<: *worker
+    profiles: [fleet]
+    command: [runtime.continuous.live_worker, serve, --config, "/evidence/${RECORDING_RUN_ID}/config/serve.json"]
+
+  # One recorded flight as a virtual PX4: `run -d --no-deps --name <name>
+  # replay-player runtime.continuous.replay_player --source /input/<file>
+  # ...`. CLOUD_INPUTS holds the flights and is mounted read-only at /input.
+  replay-player:
+    <<: *worker
+    profiles: [fleet]
+    volumes:
+      - evidence:/evidence
+      - {type: bind, source: "${CLOUD_INPUTS:?Set CLOUD_INPUTS}", target: /input, read_only: true, bind: {create_host_path: false}}
 
   # One-off tools: `run --rm tool <module> ...` for Managed Flink job control
   # (`runtime.recording.managed_flink`) and the SQL reconciliation.

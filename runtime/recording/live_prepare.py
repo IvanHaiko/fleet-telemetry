@@ -121,9 +121,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--private", type=Path, required=True)
     parser.add_argument("--packages", type=Path, default=PACKAGES)
+    parser.add_argument(
+        "--fleet",
+        action="store_true",
+        help="a replay fleet (ADR-0060), e.g. for the cloud host (ADR-0062)",
+    )
     args = parser.parse_args(argv)
     try:
-        summary = prepare_live(args.run_id, args.private, args.packages)
+        summary = prepare_live(
+            args.run_id, args.private, args.packages, fleet=args.fleet
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         category = str(error) if isinstance(error, ValueError) else type(error).__name__
         print(json.dumps({"status": "failed", "category": category[:64]}))

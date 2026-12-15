@@ -274,6 +274,23 @@ check:
    and writes the MSK, role-storage job and worker configurations, and the
    panel's status through this module and CloudWatch.
 
+   **Fleet session, 2026-12-15.** The Managed Flink entry already runs the
+   live lane, because `load_config` selects it by the configuration's format.
+   `live_initialize` takes `--msk-bootstrap`, `--region` and
+   `--archive-bucket` as `recording_initialize` does. It creates the topics
+   on MSK under the cluster's own id and stores the archive under the run's
+   prefix in the platform bucket through the instance role. The job
+   configuration names no local checkpoint path, which Managed Flink refuses.
+   `compose/cloud.yml` gains the fleet profile: the initializer, the gateway,
+   both live workers, and a replay player that reads flights from
+   `CLOUD_INPUTS`. They share ClickHouse's network namespace, so MAVLink
+   reaches the gateway on loopback, as in the local profile.
+   `live_prepare --fleet` prepares the private scope without starting
+   anything. A test checks that the cloud job configuration passes the
+   Managed Flink binding and that the archive configuration holds no keys.
+   The fleet commands on the host are not yet a repository tool. Nothing of
+   this has run against MSK or Managed Flink yet.
+
 ## What the cloud version must establish
 
 1. Facts equal to the local reference by content hash, for one F09 interval

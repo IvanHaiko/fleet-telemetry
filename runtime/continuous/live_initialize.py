@@ -4,6 +4,11 @@ Runs once inside the worker container after Kafka, SeaweedFS and ClickHouse
 are up. Topics, database, users, bucket and evidence must all be new; an
 existing scope refuses. Generated run passwords stay in the evidence volume's
 role configs. Rollback stops the profile and retains every volume.
+
+With `--msk-bootstrap` it initializes the cloud version instead (ADR-0062), as
+`recording_initialize` does for F09: topics on MSK, the archive under the run's
+prefix in the platform's bucket through the instance role, and a job
+configuration without local checkpoint paths for Managed Flink.
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ from runtime.continuous.recording_initialize import (
     CONNECTION,
     S3_ENDPOINT,
     SQL_PORT,
+    Cloud,
+    cluster_id,
     create_bucket,
     create_sql,
     create_topics,
@@ -47,7 +54,7 @@ from telemetry.live_runtime import (
 from telemetry.local_io import read_bounded
 
 
-def initialize(private: Path, evidence: Path) -> Document:
+def initialize(private: Path, evidence: Path, cloud: Cloud | None = None) -> Document:
     secrets = json_object(read_bounded(private / "secrets.json", 65536))
     plan = json_object(read_bounded(private / "live-run.json", 65536))
     require(plan.get("format_version") == "px4-live-run-v1", "live_run_plan")
@@ -79,7 +86,12 @@ def initialize(private: Path, evidence: Path) -> Document:
     session_sha256 = hashlib.sha256(json_line(session)).hexdigest()
     limit = integer_value(plan["max_deliveries"])
 
-    kafka = Kafka(string_value(CONNECTION["endpoint"]), CLUSTER_ID, CONNECTION)
+    if cloud is None:
+        connection, bootstrap = CONNECTION, string_value(CONNECTION["endpoint"])
+        kafka = Kafka(bootstrap, CLUSTER_ID, connection)
+    else:
+        connection, bootstrap = cloud.connection(), cloud.bootstrap
+        kafka = Kafka(bootstrap, cluster_id(bootstrap, connection), connection)
     sources = create_topics(kafka, run)
     database = string_value(plan["database"])
     roles = create_sql(
@@ -93,21 +105,40 @@ def initialize(private: Path, evidence: Path) -> Document:
         if fleet
         else ("facts", "progress", "collector"),
     )
-    keys = object_value(secrets["s3"])
-    bucket = string_value(plan["bucket"])
-    create_bucket(bucket, object_value(keys["bootstrap"]))
-    storage: Document = {
-        "endpoint": S3_ENDPOINT,
-        "bucket": bucket,
-        "prefix": f"archive-v1/{run}/",
-        "writer": keys["writer"],
-        "reader": keys["reader"],
-    }
+    storage: Document
+    job_state: Document
+    if cloud is None:
+        keys = object_value(secrets["s3"])
+        bucket = string_value(plan["bucket"])
+        create_bucket(bucket, object_value(keys["bootstrap"]))
+        storage = {
+            "endpoint": S3_ENDPOINT,
+            "bucket": bucket,
+            "prefix": f"archive-v1/{run}/",
+            "writer": keys["writer"],
+            "reader": keys["reader"],
+        }
+        job_state = {
+            "checkpoint_directory": f"file:///state/{run}-checkpoints",
+            "job_file": f"/state/{run}-job.json",
+        }
+    else:
+        # The platform's archive bucket exists and refuses deletes; the run's
+        # prefix is fresh because the archive store refuses overwrites.
+        bucket = cloud.bucket
+        storage = {
+            "credentials": "instance-role",
+            "region": cloud.region,
+            "bucket": bucket,
+            "prefix": f"archive-v1/{run}/",
+        }
+        # Managed Flink owns checkpoints and snapshots; there is no job file.
+        job_state = {}
     common: Document = {
         "format_version": "px4-live-runtime-v1",
         "run_id": run,
-        "bootstrap": CONNECTION["endpoint"],
-        "kafka_connection": CONNECTION,
+        "bootstrap": bootstrap,
+        "kafka_connection": connection,
         "sources": sources,
         "session": session,
         "session_sha256": session_sha256,
@@ -147,10 +178,9 @@ def initialize(private: Path, evidence: Path) -> Document:
             "session": session,
             "session_sha256": session_sha256,
             "max_deliveries": limit,
-            "kafka_connection": CONNECTION,
-            "bootstrap": CONNECTION["endpoint"],
-            "checkpoint_directory": f"file:///state/{run}-checkpoints",
-            "job_file": f"/state/{run}-job.json",
+            "kafka_connection": connection,
+            "bootstrap": bootstrap,
+            **job_state,
         },
     }
     previous = os.umask(0o077)
@@ -178,9 +208,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--msk-bootstrap", help="cloud version: MSK IAM endpoints")
+    parser.add_argument("--region", help="cloud version: AWS region")
+    parser.add_argument("--archive-bucket", help="cloud version: archive bucket")
     args = parser.parse_args(argv)
+    cloud_args = (args.msk_bootstrap, args.region, args.archive_bucket)
+    if any(cloud_args) and not all(cloud_args):
+        parser.error("--msk-bootstrap, --region and --archive-bucket go together")
     try:
-        summary = initialize(args.private, args.evidence)
+        summary = initialize(
+            args.private,
+            args.evidence,
+            Cloud(*cloud_args) if all(cloud_args) else None,
+        )
     except Exception as error:
         # Trust boundary: client exceptions may embed credentials or paths.
         print(json.dumps({"status": "failed", "category": type(error).__name__}))
