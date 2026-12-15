@@ -198,9 +198,10 @@ migrated.
 
 The ADR-0054 session bounds stay: 50,000 deliveries and the gateway lifetime.
 Four players at the declared rates publish about 28 events per second, about
-30 minutes inside the delivery bound. At most 8 concurrent vehicles. F09
-(39 minutes) therefore plays a declared interval in a demonstration, not the
-complete flight. Raising the bounds needs a measured resource run.
+30 minutes inside the delivery bound. At most 20 concurrent vehicles
+(raised from 8 by the measured run of 2026-12-14 below). F09 (39 minutes)
+therefore plays a declared interval in a demonstration, not the complete
+flight. Raising the bounds again needs another measured resource run.
 
 ## Alternatives
 
@@ -320,6 +321,8 @@ resume were exercised in the earlier two-vehicle run.
   return the latest sample in each of at most 512 buckets per vehicle.
   Equal receipt times are ordered by input offset. A null last value remains
   null. At eight vehicles the queries stay within the 4,096-row reader budget.
+  (Superseded on 2026-12-14: the bucket count is 4,096 divided by the vehicle
+  bound, 204 at 20 vehicles; see the twenty-vehicle run.)
 
 Use a fresh fleet run with matching player, gateway, processing and serving
 code for v2. Retained v1 runs reconstruct with their original mapping and
@@ -334,11 +337,149 @@ To reproduce the targeted regressions from the repository root:
 
 ```sh
 python -m pytest -q tests/test_ulog_replay.py
-python -m pytest -q tests/test_recording_health.py::test_fleet_chart_range_keeps_last_sample_for_all_eight_vehicles
+python -m pytest -q tests/test_recording_health.py::test_fleet_chart_range_keeps_last_sample_for_every_vehicle
 ```
 
 The first command checks the unknown-to-recorded transitions, retained v1
 behavior and missing ledger detection. The second ran both dashboard SQL
 queries in the pinned local ClickHouse image on 32,808 synthetic receipts.
 Each query returned 4,000 rows for the selected range, including every
-vehicle's last sample. This SQL check requires access to the cached image.
+vehicle's last sample. (The test was renamed and sized by the vehicle bound
+on 2026-12-14.) This SQL check requires access to the cached image.
+
+## Twenty-vehicle run, 2026-12-14
+
+Purpose: raise the vehicle bound from 8 to 20 with a measured run, and
+exercise recovery with many vehicles. One machine: Docker Engine 29.9.2,
+22 CPUs and 21.5 GiB available to Docker.
+
+**Selection.** A survey planned every local `.ulg` file (4,272 files, 118
+refused by the planner, 299 distinct files with a geographic position: 137
+double-degree estimates, 162 int32 1e-7-degree GPS fixes). Twenty were
+chosen: the F09 cut, four PX4 Flight Review logs, the longest int32
+UAV-SEAD flight, and seven flights of each encoding drawn with
+`random.Random(20261214)` from the UAV-SEAD flights of at least 120 s, so that
+every vehicle overlaps the others. They span 8 firmware revisions,
+129--703 s and 29,090 deliveries (58 % of the session bound). The survey,
+selection and run notes are private discovery records.
+
+**Changes the bound needed.**
+
+- `MAX_VEHICLES` is 20 in `telemetry/fleet_runtime.py`; `live_prepare` uses
+  that constant instead of its own copy.
+- The fleet dashboard derives its budgets from the bound: 4,096 / 20 = 204
+  receipt-time buckets per vehicle for altitude and battery, and a track
+  evenly thinned to at most 204 one-second points per vehicle (first point
+  kept). The previous track query cut the last vehicles at `LIMIT 4096`.
+  Both are checked in the pinned ClickHouse image at 20 vehicles. The
+  *Vehicles* table is tall enough for 20 rows.
+
+**Run `fleet20-20261214-01`.** Start to ready 119 s; each `add` 4--7 s; all
+20 players *running* with no MAVLink loss. Then, while 9 long flights still
+played: two vehicles paused and later resumed, one removed; the TaskManager
+killed with SIGKILL and started again 133 s later; the serving worker
+stopped and the archive worker killed for 30 s and started again.
+
+| Observed | Value |
+| --- | --- |
+| Deliveries captured, published, archived, served | 29,090 each; lost 0, sequence gaps 0 |
+| SQL rows / logical facts after recovery | 20,687 / 20,082 (repeats from the restore only) |
+| `verify` | passed all eight checks; 20 of 20 ledgers equal to the archive |
+| Peak memory, whole profile / 20 players | 4,027 MiB / 699 MiB (one player at most 56 MiB) |
+| Peak memory by service | TaskManager 865, Kafka 677, ClickHouse 583, Grafana 506, JobManager 401, SeaweedFS 298 MiB |
+| CPU, sum of containers | median 2.8 cores, peak 4.0 cores |
+| Latest checkpointed fleet head | 48 KB (bound 331,776 bytes) |
+
+A second run, `fleet20-20261214-02`, played the same 20 files without
+faults; `verify` passed with 20,323 positions on 20 equal ledgers. Its
+`complete` failed with `docker_kill` because the gateway had already ended
+at its 30-minute lifetime; evidence collection therefore reports *partial*.
+
+**Defects found and fixed.**
+
+1. *A fleet head above 16 KB could not be restored.* `live_operator` chose
+   the state limit from `self.runtime`, which is still unset while a
+   restored head is checked, so the single-vehicle limit (16,384 bytes)
+   applied. Four vehicles stayed below it; twenty produce 48 KB, and every
+   restore failed with `live_operator_refused`. The limit now follows the
+   runtime the session declares. Evidence: the job restored checkpoint 31
+   with the fix and caught up to all 29,090 deliveries. An offline replay of
+   the run's input through `FleetRuntime`, restoring the head after every
+   100 events, processed all deliveries without an error.
+2. *`quality.time_order` counted false violations in every fleet.* It
+   compared native time along input offsets across all vehicles, whose boot
+   clocks are unrelated; this run showed 2,674. Live runs now compare only
+   consecutive rows of one vehicle (`system_id`); a single SITL run is
+   unaffected. A test plants interleaved clocks and one real decrease.
+3. *`ops resume` refused a fleet* by requiring the SITL container and its
+   address. A fleet now skips both, and keeps a gateway that still runs.
+4. *The Fleet table lost the player state of vehicles 17 to 20.* The serving
+   worker read at most 16 player status files; it now reads `MAX_VEHICLES`.
+   A test lists a full fleet.
+
+**Recovery observations.**
+
+- The job's restart strategy (3 attempts, 3 s apart) was exhausted 14 s
+  after the kill, before the TaskManager was started again; the job failed,
+  as configured. `docker kill` counts as a manual stop, so Docker's restart
+  policy does not start the container again. Earlier drills started it at
+  once.
+- The first resubmission restored checkpoint 32 and failed on defect 1. The
+  job script refuses a second resubmission from the same checkpoint (its job
+  file already exists), and `ops resume` always takes the newest one, so the
+  run was resubmitted from checkpoint 31 by hand. The older checkpoint
+  re-emitted 605 facts; SQL shows them as physical repeats only.
+- After the restore `ops resume` reported `not_ready`: every player had
+  ended, so input could not advance as its readiness requires. Processing,
+  archive and serving were caught up.
+
+**Live lag at 20 vehicles: two causes, both fixed.** Twenty players publish
+about 130 deliveries per second (about 88 facts per second). In runs 01 and
+03 SQL fell behind by up to 45--80 s while all 20 played, so the *Vehicles*
+table hid every value behind its 3 s freshness limit; it caught up after the
+shorter flights ended, and verification passed. Runs 04--06 sampled every
+5 s the input and output topic ends, the serving cursor, Flink's busy and
+backpressure time per operator, and timers inside the serving loop:
+
+1. *Serving wrote one evidence file per admitted output with its own
+   fsync.* Under the run's write load each took about 16 ms, so serving
+   admitted about 50 facts per second (3 s of every 5 s in that call) while
+   the worker used under 40 % of its CPU. The admitted outputs of one batch
+   (at most 64) are now written as one file, made durable before the batch's
+   SQL rows and its cursor, as before. A serving worker restarted with the
+   change caught up a 4,300-fact backlog at up to 400 facts per second with
+   19 players running.
+2. *The Flink job ran Python bundles of one element.* The live operator was
+   then 100 % busy at about 130 events per second, with source backpressure,
+   so any extra load made it fall behind. In plain Python the same per-event
+   path (decode, accept, serialize the 46 KB fleet head) runs at about 1,800
+   events per second; the rest was the per-bundle state flush to the JVM. The
+   recording job now uses bundles of 128 elements or 50 ms, as the continuous
+   job already does. Bundles finish before every checkpoint barrier, so state
+   and output are unchanged; latency grows by at most 50 ms.
+
+Run `fleet20-20261214-07` played the same 20 files with both changes from
+the start: operator busy time at most 355 ms/s, serving at most 34 outputs
+behind the output topic, the oldest position among observed vehicles 0.8 s
+at the median of 129 samples (p95 1.6 s, one sample 7.2 s during the adds),
+and every observed vehicle showed its values in 128 of 129 samples.
+`verify` passed with 20 of 20 ledgers equal (20,323 positions). The bound of
+20 is now also met by live freshness on this machine; the operator still
+serializes the whole fleet head on every event, so the cost per event grows
+with the number of vehicles.
+
+The F09 job runs the same `recording_job` and serving worker, so both
+changes were rerun on F09 on 2026-12-15. A TaskManager kill after 400 of
+1,019 deliveries (`f09-bundle128-tm-20261215-01`, ADR-0053 drill) passed:
+the latest completed checkpoint was restored, re-emission started at its
+position, SQL and the archive rebuild equal the reference, and recovery took
+29.2 s (earlier TaskManager drills: 14.4 to 37.2 s). The complete flight
+(`f09-bundle128-full-20261215-01`, 39,760 deliveries) completed and
+`verify` passed: 21,054 facts equal the reference in SQL and in the archive
+rebuild, with no physical or logical repeats. Peak serving worker memory was
+445 of 512 MiB (442 on 2026-11-17).
+
+Not checked: a gateway restart within a fleet; a player restart; more than
+one TaskManager loss; the AWS environment (ADR-0062) with 20 vehicles; a
+serving crash between a batch's evidence file and its SQL write, after which
+the batch may be written again under different offsets in its file name.

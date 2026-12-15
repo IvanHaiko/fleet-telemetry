@@ -95,11 +95,13 @@ session without a simulator, then add one ULog file per vehicle while it runs.
 `add` plans the file on the host first; a file it cannot replay prints a
 reason (for example `structure_incomplete` or `no_replayable_samples`) and no
 player starts. The dashboard is *Fleet: recorded flights as virtual vehicles*.
-A session holds at most eight vehicles, 50,000 deliveries and 30 minutes of
+A session holds at most 20 vehicles, 50,000 deliveries and 30 minutes of
 gateway lifetime, so long flights play a declared interval.
 
 The altitude and battery charts use the selected Grafana receipt-time range.
-Each vehicle contributes its last sample in each of at most 512 time buckets.
+Each vehicle contributes its last sample in each of at most 204 time buckets
+(4,096 rows divided by the vehicle bound); the map thins each track evenly to
+at most 204 one-second points.
 An unknown battery value leaves a gap. For a completed session, select an
 absolute range covering its receipts to see the historical series.
 
@@ -398,6 +400,7 @@ old session (`ops complete`), verify and stop it, and start a new run.
 | Failure | Verified in | What happens | Response |
 | --- | --- | --- | --- |
 | TaskManager killed | ADR-0053 | the restart strategy restores the latest checkpoint within about 30 s | none; confirm with `status`; `verify` after completion |
+| TaskManager down longer than its three restart attempts (about 10 s) | ADR-0060 (2026-12-14) | the job fails; checkpoints are retained | start the TaskManager, then `resume`; on a fleet `resume` keeps a running gateway and its players |
 | Job cancelled or lost | ADR-0053 | no job runs; checkpoints are retained | `resume` (it resubmits from the newest checkpoint) |
 | Serving stopped between SQL acknowledgement and cursor | ADR-0053 | restart rereads the batch; physical repeats only | `docker compose ... up -d --no-deps serving-worker` or `resume` |
 | Archive worker stopped | ADR-0053 | serving holds at the archived prefix | start `archive-worker`; it continues from its cursor |

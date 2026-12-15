@@ -7,10 +7,12 @@ from typing import cast
 import pytest
 
 from runtime.continuous.live_archive_gate import SESSION_KEY, ArchivedFacts
+from runtime.continuous.live_worker import player_states
 from runtime.s3.archive_store import ArchiveStore
 from telemetry.archive_documents import digest
 from telemetry.continuous_archive import SegmentedArchive
 from telemetry.conversion_contract import json_line
+from telemetry.fleet_runtime import MAX_VEHICLES
 from telemetry.live_event import event_bytes, event_key, make_event
 from telemetry.live_runtime import Document, LiveRuntime, make_output, session_config
 
@@ -129,3 +131,15 @@ def test_outputs_wait_for_the_archive_and_must_equal_its_recomputation(
     }
     with pytest.raises(ValueError, match="live_output_content"):
         gate.admit({**outputs[2], "fact": changed})
+
+
+def test_player_states_lists_every_vehicle_of_a_full_fleet(tmp_path: Path) -> None:
+    # A cap below MAX_VEHICLES once dropped the last players' states, so the
+    # Fleet table showed no player state for them (ADR-0060, 2026-12-14).
+    folder = tmp_path / "players"
+    folder.mkdir()
+    for index in range(MAX_VEHICLES):
+        vehicle = f"ulog-{index:016x}"
+        row = {"vehicle": vehicle, "status": "running"}
+        (folder / f"{vehicle}.status.json").write_bytes(json_line(row))
+    assert len(player_states(tmp_path)) == MAX_VEHICLES

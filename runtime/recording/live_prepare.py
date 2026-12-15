@@ -30,13 +30,13 @@ from runtime.recording.prepare import (
     require,
     software,
 )
+from telemetry.fleet_runtime import MAX_VEHICLES
 
 PACKAGES = ROOT / ".local-discovery/sim-map-20261103/linux-packages"
 DASHBOARD = ROOT / "runtime/flight_analytics/dashboards/live-sitl.json"
 FLEET_DASHBOARD = ROOT / "runtime/flight_analytics/dashboards/fleet-live.json"
 TEMPLATE_DATABASE = "live_sitl_template_db"
 FLEET_TEMPLATE_DATABASE = "fleet_template_db"
-MAX_VEHICLES = 8
 MAX_DELIVERIES = 50_000
 MAX_SECONDS = 1800
 RECEIPT_AGE_MS = 3000

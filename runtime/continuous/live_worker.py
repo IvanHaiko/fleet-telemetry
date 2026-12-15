@@ -42,6 +42,7 @@ from telemetry.conversion_contract import (
 )
 from telemetry.fleet_runtime import (
     FLEET_PROFILE,
+    MAX_VEHICLES,
     runtime_session,
 )
 from telemetry.live_runtime import (
@@ -65,7 +66,8 @@ def player_states(root: Path) -> dict[str, str]:
     states: dict[str, str] = {}
     folder = root / "players"
     if folder.is_dir():
-        for path in sorted(folder.glob("*.status.json"))[:16]:
+        # One status file per player; a fleet holds at most MAX_VEHICLES.
+        for path in sorted(folder.glob("*.status.json"))[:MAX_VEHICLES]:
             row = json_object(read_bounded(path, 8192))
             states[string_value(row["vehicle"])] = string_value(row["status"])
     return states
@@ -174,6 +176,19 @@ def serve(config: Document, root: Path) -> None:
     logical, last = 0, 0.0
     collected: object = None
     gateway_published = 0
+    # Admitted outputs of the open batch, kept as evidence in one durable file
+    # per batch before its facts and cursor move. A file per output cost one
+    # fsync each and capped serving at about 50 facts/s (ADR-0060, 2026-12-14).
+    lines: list[tuple[int, int, bytes]] = []
+
+    def write(facts: list[Document]) -> None:
+        (p0, o0, _), (p1, o1, _) = lines[0], lines[-1]
+        immutable(
+            outputs / f"p{p0:02d}-{o0:020d}-p{p1:02d}-{o1:020d}.jsonl",
+            b"".join(line for _, _, line in lines),
+        )
+        sql.write_facts(facts)
+
     try:
         while not stopped() and time.monotonic() < deadline:
             if gate is None:
@@ -203,14 +218,12 @@ def serve(config: Document, root: Path) -> None:
                 )
                 output = read_output(raw)
                 if gate.admit(output):
-                    immutable(
-                        outputs / f"p{partition:02d}-{offset:020d}.json",
-                        json_line(pending),
-                    )
                     batch.add(partition, offset, output)
+                    lines.append((partition, offset, json_line(pending)))
                     pending = None
             if batch.full() or idle or pending is not None:
-                batch.flush(sql.write_facts, lambda: durable_cursor(path, state))
+                batch.flush(write, lambda: durable_cursor(path, state))
+                lines.clear()
             now = time.monotonic()
             if now - last < 0.5:
                 continue

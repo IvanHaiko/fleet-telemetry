@@ -244,7 +244,12 @@ def resume(args: argparse.Namespace) -> Document:
     # Profile clock and host clock differ; compare status times on one clock.
     clock = run.clock()
     if live:
+        # A fleet (ADR-0060) has no simulator; its replay players are one-off
+        # containers that keep sending while the gateway runs. A gateway that
+        # still runs keeps its epoch; only a stopped one opens a new epoch.
+        fleet = plan.get("fleet") is True
         _, before = run.read_state("gateway-status.json")
+        gateway_kept = fleet and run.state("live-gateway").get("Status") == "running"
         run.docker(
             *run.compose,
             *"up -d --no-deps live-archive-worker live-serving-worker".split(),
@@ -260,10 +265,14 @@ def resume(args: argparse.Namespace) -> Document:
                 and status.get("epoch") != (before or {}).get("epoch")
             )
 
-        run.wait(new_epoch, 120, "gateway_not_ready")
-        started = json.loads((run.out / "ops-started.json").read_text())
-        require(run.state("px4-sitl")["Status"] == "running", "live_source_not_running")
-        require(live_address(run) == started["live_source_address"], "live_address")
+        if not gateway_kept:
+            run.wait(new_epoch, 120, "gateway_not_ready")
+        if not fleet:
+            started = json.loads((run.out / "ops-started.json").read_text())
+            require(
+                run.state("px4-sitl")["Status"] == "running", "live_source_not_running"
+            )
+            require(live_address(run) == started["live_source_address"], "live_address")
     else:
         run.docker(
             *run.compose, *"up -d --no-deps archive-worker serving-worker".split()

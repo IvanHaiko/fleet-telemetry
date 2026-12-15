@@ -22,6 +22,7 @@ from runtime.flight_analytics.dashboards.display_ranges import (
     PLAYER,
     column,
 )
+from telemetry.fleet_runtime import MAX_VEHICLES
 
 DATABASE = "fleet_template_db"
 SOURCE = {"type": "grafana-clickhouse-datasource", "uid": "mvp-f09-clickhouse"}
@@ -82,14 +83,24 @@ FLEET = (
     "ifNull(refusal, '') AS Refusal "
     "FROM ${database}.fleet_state ORDER BY system_id"
 )
+# The reader returns at most 4,096 rows: every vehicle keeps an evenly thinned
+# track of at most this many one-second points, first point included; the
+# altitude and battery charts use as many receipt-time buckets.
+ROWS = 4096
+POINTS_PER_VEHICLE = ROWS // MAX_VEHICLES
 TRACKS = (
+    "SELECT label, system_id, latitude, longitude FROM ("
     "SELECT vehicle_label AS label, system_id, "
+    "intDiv(native_time_boot_ms, 1000) AS bucket, "
     "tupleElement(argMin(tuple(latitude_deg, longitude_deg), native_time_boot_ms), 1) "
     "AS latitude, "
     "tupleElement(argMin(tuple(latitude_deg, longitude_deg), native_time_boot_ms), 2) "
-    "AS longitude "
-    "FROM ${database}.points GROUP BY vehicle_label, system_id, "
-    "intDiv(native_time_boot_ms, 1000) ORDER BY system_id LIMIT 4096"
+    "AS longitude, "
+    "row_number() OVER (PARTITION BY system_id ORDER BY bucket) AS n, "
+    "count() OVER (PARTITION BY system_id) AS buckets "
+    "FROM ${database}.points GROUP BY vehicle_label, system_id, bucket) "
+    f"WHERE (n - 1) % (intDiv(buckets - 1, {POINTS_PER_VEHICLE}) + 1) = 0 "
+    "ORDER BY system_id, n"
 )
 LAST = (
     "SELECT label, system_id, latitude_deg AS latitude, longitude_deg AS longitude "
@@ -98,8 +109,8 @@ LAST = (
 
 
 def series(column: str, scale: str = "") -> str:
-    # Eight vehicles times 512 receipt-time buckets fits the reader's row cap.
-    # Include the right endpoint and keep the last sample, even if it is null.
+    # MAX_VEHICLES times this many receipt-time buckets fits the reader's row
+    # cap. Include the right endpoint and keep the last sample, even if null.
     return (
         "SELECT fromUnixTimestamp64Milli(toInt64(max(received_unix_ms))) AS time, "
         "vehicle_label AS vehicle, "
@@ -107,7 +118,8 @@ def series(column: str, scale: str = "") -> str:
         "tuple(received_unix_ms, input_offset)), 1) AS value "
         "FROM ${database}.points WHERE received_unix_ms BETWEEN ${__from} AND ${__to} "
         "GROUP BY system_id, vehicle_label, intDiv(received_unix_ms - ${__from}, "
-        "intDiv(${__to} - ${__from}, 512) + 1) ORDER BY time, vehicle"
+        f"intDiv(${{__to}} - ${{__from}}, {POINTS_PER_VEHICLE}) + 1) "
+        "ORDER BY time, vehicle"
     )
 
 
@@ -142,8 +154,8 @@ def build() -> dict[str, object]:
             2,
             "Vehicles",
             "table",
-            # Header and ten small rows: every vehicle without scrolling.
-            (0, 3, 24, 13),
+            # Header and MAX_VEHICLES small rows: every vehicle without scrolling.
+            (0, 3, 24, 22),
             [target("A", FLEET)],
             "One row per declared vehicle, from fleet_state. Cell colors mark "
             "ranges (docs/reference/dashboard-ranges.md); grey is Unknown, "
@@ -203,7 +215,7 @@ def build() -> dict[str, object]:
             3,
             "Tracks and last positions",
             "geomap",
-            (0, 16, 14, 14),
+            (0, 25, 14, 14),
             [target("A", TRACKS), target("B", LAST)],
             "One point per native second per vehicle; the larger marker is the "
             "last position while observed. No external tiles.",
@@ -283,7 +295,7 @@ def build() -> dict[str, object]:
             4,
             "Altitude MSL by vehicle",
             "timeseries",
-            (14, 16, 10, 7),
+            (14, 25, 10, 7),
             [target("A", series("altitude_msl_m"), time_series=True)],
             "Latest altitude per vehicle in each receipt-time bucket "
             "of the selected range.",
@@ -300,7 +312,7 @@ def build() -> dict[str, object]:
             5,
             "Battery remaining by vehicle",
             "timeseries",
-            (14, 23, 10, 7),
+            (14, 32, 10, 7),
             [target("A", series("remaining_fraction", " * 100"), time_series=True)],
             "Latest sample per vehicle in each receipt-time bucket of the selected "
             "range. An unknown battery reading leaves a gap. Dashed lines mark "

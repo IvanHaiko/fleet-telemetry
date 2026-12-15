@@ -197,7 +197,11 @@ def run(path: Path, restore: str | None = None) -> None:
         raise ValueError("recording_job_scope_not_fresh")
     os.environ["_python_worker_execution_mode"] = "process"
     settings = pipeline_settings()
-    settings.set_integer("python.fn-execution.bundle.size", 1)
+    # A one-element bundle flushed the whole operator state to the JVM on
+    # every event and capped the fleet lane at about 130 events/s (ADR-0060,
+    # 2026-12-14). Bundles finish before every checkpoint barrier, so a larger
+    # bundle changes latency (at most the bundle time), not state or output.
+    settings.set_integer("python.fn-execution.bundle.size", 128)
     settings.set_integer("python.fn-execution.bundle.time", 50)
     for key, value in {
         "table.exec.resource.default-parallelism": "1",

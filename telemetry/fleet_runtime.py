@@ -28,7 +28,9 @@ from telemetry.live_runtime import (
 from telemetry.recording_output import MAX_EVENTS, _identifier
 
 FLEET_PROFILE = "mavlink-fleet-session-v1"
-MAX_VEHICLES = 8
+# Raised from 8 after a measured 20-vehicle run (ADR-0060, 2026-12-14). The
+# fleet head is serialized on every event, so this bound is also a cost bound.
+MAX_VEHICLES = 20
 MAX_FLEET_HEAD_BYTES = MAX_VEHICLES * MAX_HEAD_BYTES + 4096
 _FLEET_STATE_PROFILE = "mavlink-fleet-runtime-state-v1"
 

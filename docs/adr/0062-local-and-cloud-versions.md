@@ -373,8 +373,12 @@ Open risks to resolve on the way:
 - **Managed Flink in a VPC without NAT.** Logging and package access are
   expected to work through the service and the S3 endpoint; the first apply
   confirms it.
-- **Ten logs.** ADR-0060 allows at most 8 concurrent vehicles. Ten logs
-  play in two sessions or need a measured run that raises the bound.
+- **Ten logs.** ADR-0060 allowed at most 8 concurrent vehicles; a measured
+  local run raised the bound to 20 on 2026-12-14. The cloud host's capacity
+  for 20 players is not yet measured; locally they took 699 MiB in total.
+  Locally the live job now runs Python bundles of 128 elements or 50 ms
+  (ADR-0060); Managed Flink refuses program-set bundle options, so the cloud
+  job keeps the service defaults and its fleet freshness is measured there.
 - **The MSK version string** (`4.1.x.kraft` assumed) is checked with
   `aws kafka list-kafka-versions` before the first plan.
 

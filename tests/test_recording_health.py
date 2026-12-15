@@ -16,6 +16,11 @@ from pathlib import Path
 import pytest
 
 from runtime.continuous.recording_health import F09_CHECKS, LIVE_CHECKS, health_sql
+from runtime.flight_analytics.dashboards.build_fleet_live import (
+    POINTS_PER_VEHICLE,
+    ROWS,
+)
+from telemetry.fleet_runtime import MAX_VEHICLES
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARDS = ROOT / "runtime/flight_analytics/dashboards"
@@ -75,7 +80,8 @@ F09_BREAKS = {
     },
 }
 LIVE_COLUMNS = (
-    "event_id String, input_offset UInt64, native_time_boot_ms UInt64, "
+    "event_id String, input_offset UInt64, system_id UInt8, "
+    "native_time_boot_ms UInt64, "
     "latitude_deg Float64, longitude_deg Float64, voltage_v Nullable(Float64), "
     "current_a Nullable(Float64), remaining_fraction Nullable(Float64), "
     "battery_status String, battery_receipt_age_ms Nullable(UInt64), "
@@ -84,6 +90,7 @@ LIVE_COLUMNS = (
     "custom_mode_code Nullable(UInt32), system_status_code Nullable(UInt8)"
 )
 LIVE_VALID = {
+    "system_id": 2,
     "latitude_deg": 10.0,
     "longitude_deg": 20.0,
     "voltage_v": 12.0,
@@ -180,32 +187,66 @@ def _clickhouse_local(sql: str) -> list[dict[str, object]]:
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
-def test_fleet_chart_range_keeps_last_sample_for_all_eight_vehicles() -> None:
+def test_fleet_chart_range_keeps_last_sample_for_every_vehicle() -> None:
     dashboard = json.loads((DASHBOARDS / "fleet-live.json").read_bytes())
     panels = [p for p in dashboard["panels"] if p["type"] == "timeseries"]
     assert len(panels) == 2
-    # Each vehicle has 4101 receipts. Select 100..4099, including both ends.
+    vehicles, last = MAX_VEHICLES, 2000
+    # Each vehicle has receipts 0..2000 ms. Select 100..1999, including both ends.
     fixture = (
         "CREATE DATABASE fixture; CREATE VIEW fixture.points AS "
-        "SELECT number AS input_offset, number % 8 AS system_id, "
-        "toString(system_id) AS vehicle_label, intDiv(number, 8) AS received_unix_ms, "
+        f"SELECT number AS input_offset, number % {vehicles} AS system_id, "
+        "toString(system_id) AS vehicle_label, "
+        f"intDiv(number, {vehicles}) AS received_unix_ms, "
         "toFloat64(received_unix_ms) AS altitude_msl_m, "
-        "if(system_id = 0 AND received_unix_ms = 4099, NULL, 0.75) "
-        "AS remaining_fraction FROM numbers(32808); "
+        "if(system_id = 0 AND received_unix_ms = 1999, NULL, 0.75) "
+        f"AS remaining_fraction FROM numbers({vehicles * (last + 1)}); "
     )
+    start, end = 100, 1999
+    width = (end - start) // POINTS_PER_VEHICLE + 1
+    buckets = (end - start) // width + 1
     for panel in panels:
         sql = panel["targets"][0]["rawSql"].replace("${database}", "fixture")
-        sql = sql.replace("${__from}", "100").replace("${__to}", "4099")
+        sql = sql.replace("${__from}", str(start)).replace("${__to}", str(end))
         rows = _clickhouse_local(fixture + sql + " FORMAT JSONEachRow")
-        assert len(rows) == 500 * 8  # 4000 milliseconds in eight-ms buckets
-        assert rows[0]["time"] == "1970-01-01 00:00:00.107"
-        latest = rows[-8:]
-        assert {r["time"] for r in latest} == {"1970-01-01 00:00:04.099"}
-        assert [r["vehicle"] for r in latest] == list(map(str, range(8)))
-        expected: list[float | None] = (
-            [4099.0] * 8 if "altitude_msl_m" in sql else [None, *([75.0] * 7)]
-        )
-        assert [r["value"] for r in latest] == expected
+        assert len(rows) == buckets * vehicles <= ROWS
+        assert rows[0]["time"] == f"1970-01-01 00:00:00.{start + width - 1}"
+        latest = rows[-vehicles:]
+        assert {r["time"] for r in latest} == {"1970-01-01 00:00:01.999"}
+        assert {r["vehicle"] for r in latest} == set(map(str, range(vehicles)))
+        values = {r["vehicle"]: r["value"] for r in latest}
+        if "altitude_msl_m" in sql:
+            assert set(values.values()) == {1999.0}
+        else:
+            assert values.pop("0") is None
+            assert set(values.values()) == {75.0}
+
+
+def test_fleet_tracks_thin_every_vehicle_within_the_row_cap() -> None:
+    dashboard = json.loads((DASHBOARDS / "fleet-live.json").read_bytes())
+    (geomap,) = [p for p in dashboard["panels"] if p["type"] == "geomap"]
+    sql = geomap["targets"][0]["rawSql"].replace("${database}", "fixture")
+    vehicles = MAX_VEHICLES
+    # Vehicle k flies 50 + 60 k seconds, one position per second; latitude
+    # encodes the second so the kept points can be checked.
+    seconds = [50 + 60 * k for k in range(vehicles)]
+    fixture = (
+        "CREATE DATABASE fixture; CREATE VIEW fixture.points AS "
+        f"SELECT toUInt8(number % {vehicles}) AS system_id, "
+        "toString(system_id) AS vehicle_label, "
+        f"intDiv(number, {vehicles}) * 1000 AS native_time_boot_ms, "
+        "toFloat64(intDiv(native_time_boot_ms, 1000)) AS latitude_deg, "
+        "toFloat64(system_id) AS longitude_deg "
+        f"FROM numbers({vehicles * max(seconds)}) "
+        f"WHERE intDiv(number, {vehicles}) < 50 + 60 * (number % {vehicles}); "
+    )
+    rows = _clickhouse_local(fixture + sql + " FORMAT JSONEachRow")
+    assert len(rows) <= ROWS
+    for k, total in enumerate(seconds):
+        kept = [r["latitude"] for r in rows if r["system_id"] == k]
+        step = (total - 1) // POINTS_PER_VEHICLE + 1
+        assert kept == [float(s) for s in range(0, total, step)]
+        assert len(kept) <= POINTS_PER_VEHICLE
 
 
 @pytest.mark.parametrize(
@@ -240,6 +281,24 @@ def test_each_check_counts_exactly_its_planted_violation(
     empty = _run(columns, [], source)
     # Zero facts measure nothing: unknown, never a pass.
     assert {row["state"] for row in empty} == {"unknown"}
+
+
+def test_live_time_order_compares_each_vehicle_only_with_itself() -> None:
+    # Two vehicles interleave in one input lane with unrelated boot clocks.
+    clocks = [(2, 900_000), (3, 1_000), (2, 900_500), (3, 1_500), (3, 1_200)]
+    rows = [
+        {
+            **LIVE_VALID,
+            "event_id": f"e{n}",
+            "input_offset": n,
+            "system_id": system,
+            "native_time_boot_ms": boot,
+        }
+        for n, (system, boot) in enumerate(clocks)
+    ]
+    result = _run(LIVE_COLUMNS, rows, "live")
+    (order,) = [r for r in result if r["check_name"] == "time_order"]
+    assert order["violations"] == 1  # only vehicle 3 going back to 1,200 ms
 
 
 @pytest.mark.parametrize(

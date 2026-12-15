@@ -80,9 +80,11 @@ class LiveOperator(KeyedProcessFunction):
             )
         ).hexdigest()
 
-    @property
-    def head_limit(self) -> int:
-        fleet = isinstance(self.runtime, FleetRuntime)
+    @staticmethod
+    def head_limit(runtime: LiveRuntime | FleetRuntime) -> int:
+        # Decided by the runtime the session declares, which exists before a
+        # restored head is read; `self.runtime` is still unset at that point.
+        fleet = isinstance(runtime, FleetRuntime)
         return MAX_FLEET_HEAD_BYTES if fleet else MAX_HEAD_BYTES
 
     def open(self, runtime_context: RuntimeContext) -> None:
@@ -114,7 +116,7 @@ class LiveOperator(KeyedProcessFunction):
         stored = self.state.value()
         head = None
         if stored is not None:
-            if len(stored) > self.head_limit:
+            if len(stored) > self.head_limit(runtime):
                 raise ValueError("live_operator_state_limit")
             row = json_object(stored.encode("utf-8"))
             require_keys(row, {"binding", "head"})
@@ -152,7 +154,7 @@ class LiveOperator(KeyedProcessFunction):
             packet = json_line(
                 {"binding": self.binding, "head": runtime.checkpoint_head()}
             )
-            if len(packet) > self.head_limit:
+            if len(packet) > self.head_limit(runtime):
                 raise ValueError("live_operator_state_limit")
             output = None
             if fact is not None:

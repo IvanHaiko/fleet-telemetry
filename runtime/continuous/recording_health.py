@@ -52,6 +52,17 @@ def _order(column: str) -> str:
     return f"arrayCount((a, b) -> b < a, {pairs})"
 
 
+def _order_per_vehicle(column: str) -> str:
+    """Violations of non-decreasing native time along each vehicle's offsets.
+
+    A fleet session interleaves vehicles with unrelated boot clocks in one
+    input lane (ADR-0060), so only consecutive rows of one vehicle compare.
+    """
+    ordered = f"arraySort(groupArray(tuple(system_id, input_offset, {column})))"
+    pairs = f"arrayPopBack({ordered}), arrayPopFront({ordered})"
+    return f"arrayCount((a, b) -> a.1 = b.1 AND b.3 < a.3, {pairs})"
+
+
 def _any(names: tuple[str, ...]) -> str:
     return "(" + " OR ".join(f"isNotNull({n})" for n in names) + ")"
 
@@ -130,7 +141,7 @@ F09_CHECKS = (
 _STATE = ("armed", "base_mode_code", "custom_mode_code", "system_status_code")
 LIVE_CHECKS = (
     *_COMMON,
-    ("time_order", _order("native_time_boot_ms")),
+    ("time_order", _order_per_vehicle("native_time_boot_ms")),
     # Canonical battery: finite, nonnegative volts (data-contracts.md).
     ("voltage_nonnegative", "countIf(voltage_v < 0)"),
     (

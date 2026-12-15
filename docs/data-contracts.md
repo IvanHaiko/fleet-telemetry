@@ -188,7 +188,7 @@ Recorded flights replayed as virtual vehicles
   `source_id` and `time_boot_ms`; the system ID is a session assignment and
   never part of it. SITL events keep `px4-live-event-v1`.
 - `mavlink-fleet-session-v1` (`telemetry/fleet_runtime.py`): a session whose
-  vehicles join with their first event, at most eight, each associated by
+  vehicles join with their first event, at most 20, each associated by
   receipt order with its own battery and state only.
 - In a fact from a replay, a field its scope marks unavailable is null, and
   so are the player's own heartbeat fields (system status always; armed and
