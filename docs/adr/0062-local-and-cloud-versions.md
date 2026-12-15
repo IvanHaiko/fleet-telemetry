@@ -288,8 +288,8 @@ check:
    `live_prepare --fleet` prepares the private scope without starting
    anything. A test checks that the cloud job configuration passes the
    Managed Flink binding and that the archive configuration holds no keys.
-   The fleet commands on the host are not yet a repository tool. Nothing of
-   this has run against MSK or Managed Flink yet.
+   The fleet commands on the host are not yet a repository tool. The first
+   run is recorded below (fleet of 20 flights, 2026-12-15).
 
 ## What the cloud version must establish
 
@@ -383,6 +383,55 @@ After `terraform destroy` the environment state was again empty with no
 MSK cluster, Flink application, instance, NAT gateway, Elastic IP, network
 interface, endpoint or volume left.
 
+### Fleet of 20 flights, 2026-12-15
+
+A third environment, release `f2b190abe020` (the Flink package rebuilt from
+that commit; the host again built its image from the commit's source, as no
+release image is in ECR), ran the fleet session `fleet-cloud-20261215-01`
+with the 20 flights of the local runs (213.7 MB of ULog). The host steps
+were a private operator script over SSM `send-command`, as for F09.
+
+- **Path.** The first vehicle's facts reached ClickHouse through MSK and the
+  Managed Flink live job; all 20 players were added within about two
+  minutes. The gateway published 29,429 deliveries with no lost packets.
+- **Freshness.** With all 20 vehicles playing, the newest SQL position fell
+  behind its receipt by up to 35.8 s (median 34.9 s at the last sample) and
+  the gap grew by about 1.5 s every 5 s; once most flights had ended it fell
+  to 1-2.5 s. The job keeps the service's Python bundle defaults, which the
+  local fix replaced with 128 elements or 50 ms (ADR-0060); the host's
+  workers were not the limit (serving worker 27 % CPU, 75 MiB).
+- **Pause.** One vehicle was paused for 30 s: its sent count stayed at 2,419,
+  and it continued after the pause marker was cleared.
+- **Snapshot stop.** With one player still running, `managed_flink.py stop`
+  took a service snapshot; publication continued into MSK while the job was
+  stopped, and `resume` restarted it with `RESTORE_FROM_LATEST_SNAPSHOT`,
+  after which it caught up.
+- **Reconciliation.** `live_reconcile`: capture covered with 29,429 captured,
+  published and acknowledged deliveries and contiguous sequences; 20,323
+  facts rebuilt from the S3 archive equal the 20,323 SQL fact hashes, in
+  20,323 physical rows with no conflicting events or logical repeats; the
+  ledgers of all 20 players equal the archive. The stop was a clean
+  snapshot, so nothing was re-emitted.
+- **Host.** 20 replay players took 29-56 MiB each; the host had 5.8 GiB
+  available.
+
+- **Grafana.** Through a Session Manager port forward, the fleet dashboard
+  drew the altitude and battery series of all 20 vehicles and their last
+  positions on the map. The Vehicles table showed Unknown, as it should for
+  a completed session: it reports only live state.
+- **Teardown and cost.** MSK and the Flink application were destroyed at
+  03:50 UTC, after 1.2 hours; the host stayed until the screenshots and was
+  destroyed with the rest at 09:05 UTC. The first destroy stopped on two
+  detached network interfaces the deleted Flink application had left in a
+  private subnet; after they were deleted, the state was empty and no MSK
+  cluster, Flink application, instance, NAT gateway, Elastic IP, network
+  interface, endpoint, volume, VPC or log group remained. At the planned
+  rates this is about 1.2 USD for the full environment and 1 USD for the
+  host alone; the billed amount is read from Cost Explorer a day later.
+
+Not established: fleet freshness on Managed Flink at 20 vehicles within the
+3 s live limit, and recovery from a failure rather than a requested stop.
+
 Open risks to resolve on the way:
 
 - **Kafka 4.1 versus 4.4.0** locally. The clients are compatible; broker
@@ -392,7 +441,8 @@ Open risks to resolve on the way:
   confirms it.
 - **Ten logs.** ADR-0060 allowed at most 8 concurrent vehicles; a measured
   local run raised the bound to 20 on 2026-12-14. The cloud host's capacity
-  for 20 players is not yet measured; locally they took 699 MiB in total.
+  for 20 players was measured on 2026-12-15 (above); locally they took
+  699 MiB in total.
   Locally the live job now runs Python bundles of 128 elements or 50 ms
   (ADR-0060); Managed Flink refuses program-set bundle options, so the cloud
   job keeps the service defaults and its fleet freshness is measured there.
