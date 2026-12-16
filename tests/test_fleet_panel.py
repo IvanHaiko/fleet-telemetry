@@ -74,3 +74,55 @@ def test_embedded_session_requires_verified_viewer_role() -> None:
         "http://127.0.0.1:3000/login" not in call.args
         for call in requests.call_args_list
     )
+
+
+def test_cloud_console_reads_session_state_and_refuses_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from argparse import Namespace
+
+    from runtime.recording import cloud_panel
+
+    run = "fleet-cloud-test"
+    state = tmp_path / run / "state"
+    (state / "players").mkdir(parents=True)
+    (tmp_path / run / "config").mkdir()
+    (tmp_path / run / "config" / "serve.json").write_text(
+        '{"sql_reader":{"database":"fleet_cloud_test"}}', encoding="utf-8"
+    )
+    (state / "gateway-status.json").write_text(
+        '{"status":"running","published":40,"written_ms":10000,"vehicles":'
+        '{"ulog-a":{"label":"ULog a","published":30,"last_heartbeat_ms":9000},'
+        '"ulog-b":{"label":"ULog b","published":10,"last_heartbeat_ms":7500}}}',
+        encoding="utf-8",
+    )
+    (state / "archive-status.json").write_text('{"input_next":38}', encoding="utf-8")
+    (state / "players" / "ulog-a.status.json").write_text(
+        '{"status":"running","sent":30,"total":90}', encoding="utf-8"
+    )
+    monkeypatch.setenv("RECORDING_GRAFANA_READER_PASSWORD", "reader")
+    console = cloud_panel.CloudConsole(
+        Namespace(
+            run_id=run,
+            region="eu-central-1",
+            application="app",
+            archive_bucket="bucket",
+            evidence=str(tmp_path),
+            sql_user="recording_grafana",
+        )
+    )
+    monkeypatch.setattr(
+        console,
+        "sql_sample",
+        lambda: {"visible": 35, "facts": 35, "observed": 2, "age_ms": 800.0},
+    )
+    console.step(with_health=False)
+    s = console.snapshot()
+    assert (s["phase"], s["mode"]) == ("Running", "cloud")
+    assert s["stream"]["ack"] == 40 and s["stream"]["archived"] == 38
+    assert s["stream"]["visible"] == 35
+    rows = {r["vehicle"]: r for r in s["fleet"]["vehicles"]}
+    assert rows["ulog-a"]["heartbeat_age_ms"] == 1000
+    assert (rows["ulog-a"]["sent"], rows["ulog-b"]["player"]) == (30, None)
+    with pytest.raises(ValueError, match="read-only"):
+        console.submit("stop", "")

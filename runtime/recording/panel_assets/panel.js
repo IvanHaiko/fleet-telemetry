@@ -33,6 +33,9 @@ function table(id, rows, empty) {
 }
 function render(s) {
   last = s;
+  // The cloud console observes a session operated on the host: no controls.
+  document.body.classList.toggle("cloud", s.mode === "cloud");
+  if (s.site) document.querySelector(".local").textContent = s.site;
   updateServices(s);
   const free = !pending && !s.task;
   const active = s.phase === "Running";
@@ -55,7 +58,7 @@ function render(s) {
   table("vehicles", vehicles.map(v => {
     const key = Object.keys(s.members).find(k => s.members[k] === v.vehicle);
     const name = s.sources.find(source => source.id === key)?.name;
-    return row([name || v.vehicle, v.player || "Unknown",fmt(v.sent)+" / "+fmt(v.total),v.heartbeat_age_ms == null ? "—" : (v.heartbeat_age_ms/1000).toFixed(1)+" s",
+    return row([name || v.label || v.vehicle, v.player || "Unknown",fmt(v.sent)+" / "+fmt(v.total),v.heartbeat_age_ms == null ? "—" : (v.heartbeat_age_ms/1000).toFixed(1)+" s",
       [button("Pause","pause",key,free && active && key && v.player==="running"),button("Resume","resume",key,free && active && key && v.player==="paused"),button("End","remove",key,free && active && key && ["running","paused"].includes(v.player))]]);
   }), s.fleet.error || (active ? "Waiting for published vehicle data." : "Start a session and add a recording."));
   table("sources",s.sources.map(source => {

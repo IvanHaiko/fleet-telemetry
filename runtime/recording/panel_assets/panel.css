@@ -18,8 +18,18 @@ button,a{font:inherit;font-weight:600;font-size:14px}button{border:1px solid #49
 #health-grid [data-state=Live] b{color:#83d4a3}
 #health-grid [data-state=Unhealthy] b{color:#ff9b8e}
 #health-grid small{color:#afb1b6}
-#dashboard-status{margin:0 22px 14px;color:#afb1b6}
+#dashboard-status{margin-left:auto;color:#afb1b6;font-size:13px}
 #dashboard-frame{width:100%;height:78vh;border:0}
+/* The Grafana page uses the whole window: the frame takes what the header leaves. */
+body.grafana{height:100vh;display:flex;flex-direction:column;overflow:hidden}
+body.grafana header .wrap{max-width:none;padding:0 16px}
+body.grafana main.wrap{max-width:none;width:100%;flex:1;min-height:0;display:flex;flex-direction:column;padding:0 12px 12px!important}
+body.grafana .pages{margin:10px 0}
+body.grafana #dashboard{flex:1;min-height:0;display:flex;flex-direction:column;margin:0}
+body.grafana #dashboard .heading{padding:8px 16px}
+body.grafana #dashboard-frame{flex:1;height:auto;min-height:0}
+/* Cloud console: read-only, so session actions, the library and history go. */
+body.cloud .actions,body.cloud .library,body.cloud .history,body.cloud .vehicles th:nth-child(5),body.cloud .vehicles td:nth-child(5){display:none}
 [hidden]{display:none!important}
 
 button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #8ab8ff;outline-offset:2px}

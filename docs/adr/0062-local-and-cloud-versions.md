@@ -291,6 +291,24 @@ check:
    The fleet commands on the host are not yet a repository tool. The first
    run is recorded below (fleet of 20 flights, 2026-12-15).
 
+   **Cloud panel, 2026-12-16.** `runtime/recording/cloud_panel.py` serves
+   the local panel's page from a `panel` container in the fleet profile,
+   read-only: it starts and stops nothing, and its page hides the session
+   actions, the library and the history. It shares Grafana's network
+   namespace, so the viewer sign-in is a loopback request inside Grafana as
+   locally (`GF_AUTH_PROXY_*`, enabled with `RECORDING_PANEL_SSO`), and its
+   port 18765 is published on the host's loopback beside Grafana's, reached
+   through the same Session Manager port forward. Service health reads MSK
+   through the workers' IAM Kafka client (cluster id, brokers, input topic
+   partitions), the Managed Flink application and its run through
+   `managed_flink`, its uptime, last checkpoint duration and full restarts
+   from CloudWatch, the run's archive prefix in S3, ClickHouse as the
+   Grafana reader over the Compose network, and Grafana's health. The
+   stream counters and the vehicle rows come from the gateway, archive and
+   player status files in the evidence volume, mounted read-only. All AWS
+   calls use the instance role; the existing host policy already allows
+   them.
+
 ## What the cloud version must establish
 
 1. Facts equal to the local reference by content hash, for one F09 interval
@@ -431,6 +449,48 @@ were a private operator script over SSM `send-command`, as for F09.
 
 Not established: fleet freshness on Managed Flink at 20 vehicles within the
 3 s live limit, and recovery from a failure rather than a requested stop.
+
+### Cloud panel and demo recording, 2026-12-16
+
+The environment was applied at 23:13 UTC on 2026-12-15 and destroyed at
+00:21 UTC, about 1.1 hours, roughly 1.1 USD at the planned rates. The
+release was the uncommitted working tree on `3fa5807` with the cloud panel,
+built on the host; the Managed Flink package was still `f2b190abe020`.
+
+- **Panel.** On the host, with the instance role, every probe answered:
+  MSK as Live with 2 brokers and 12 input partitions over IAM, Managed
+  Flink as Running with its uptime and last checkpoint duration from
+  CloudWatch, S3 with the archived inputs, ClickHouse as the Grafana reader,
+  and Grafana's health. The embedded dashboard opened with a Viewer session
+  through the loopback sign-in inside Grafana's namespace. Through Session
+  Manager forwards of ports 18765 and 13003 the local browser showed the
+  page; the counters and the vehicle rows moved every 3 s.
+- **Two runs.** `fleet-cloud-20261216-01` played all 20 flights, started
+  longest first within about 30 s. A replay player refuses a flight its
+  run has already declared, so a second take ran as
+  `fleet-cloud-20261216-02` on the same environment after stopping the
+  first run's services and its Flink job; both showed no lost packets in
+  the gateway status. Neither run was reconciled against the archive: they
+  were for the recording only.
+- **Freshness.** With 20 vehicles the dashboard's live state showed
+  positions 33 to 55 s old, so its table held values back as Unknown (the
+  3 s live limit), while the time series and the map drew them. Managed
+  Flink's CPU reached 99% only while the players started and stayed at 8
+  to 48% afterwards, at about 130 records per second in, so one KPU is not
+  shown to be the limit. The cause stays open with the freshness item
+  below.
+- **First boot.** cloud-init's pull of the release image from ECR failed
+  again: the host's role policy names the MSK cluster, so Terraform
+  attaches it only after MSK exists, about 30 minutes after the instance
+  boots. The image was built on the host from the source package instead.
+- **Teardown.** The destroy again stopped on one detached network interface
+  the deleted Flink application left in a private subnet; after it was
+  deleted the state was empty and no MSK cluster, Flink application,
+  instance, NAT gateway, Elastic IP, network interface, endpoint or volume
+  remained.
+
+The video (1 minute 42 seconds) was recorded from the panel's browser window
+only and is kept with the private run files, not in the repository.
 
 Open risks to resolve on the way:
 

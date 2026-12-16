@@ -165,11 +165,10 @@ def players(run: Profile) -> dict[str, Document]:
     return found
 
 
-def status(args: argparse.Namespace) -> Document:
-    run, _ = load(args.run_id)
-    state = gateway(run)
-    clock, _ = run.read_state("gateway-status.json")
-    states = players(run)
+def vehicle_rows(
+    state: Document, clock: int, states: dict[str, Document]
+) -> list[Document]:
+    """One row per gateway vehicle with its player's progress; no values."""
     rows = []
     for vehicle, value in cast(dict[str, Document], state.get("vehicles", {})).items():
         heartbeat = value.get("last_heartbeat_ms")
@@ -190,6 +189,14 @@ def status(args: argparse.Namespace) -> Document:
                 "refusal": value.get("refusal"),
             }
         )
+    return rows
+
+
+def status(args: argparse.Namespace) -> Document:
+    run, _ = load(args.run_id)
+    state = gateway(run)
+    clock, _ = run.read_state("gateway-status.json")
+    rows = vehicle_rows(state, clock, players(run))
     return {"gateway": state.get("status"), "vehicles": rows}
 
 

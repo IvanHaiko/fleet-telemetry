@@ -63,6 +63,15 @@ def config_uri(bucket: str, run_id: str) -> str:
 
 def make_flink_client(region: str) -> FlinkClient:
     """The Managed Flink API with the instance role only, as for S3 and MSK."""
+    return cast(FlinkClient, role_client("kinesisanalyticsv2", region))
+
+
+def role_client(service: str, region: str) -> object:
+    """A pinned AWS API client whose only credential source is the instance role.
+
+    The cloud panel reads the Managed Flink application and its CloudWatch
+    metrics with the same rule.
+    """
     _refuse_ambient_aws()
     boto = _pinned_sdk()
     session = cast(
@@ -74,11 +83,8 @@ def make_flink_client(region: str) -> FlinkClient:
             _Resolver, importlib.import_module("botocore.credentials")
         ).CredentialResolver([instance_role_provider()]),
     )
-    return cast(
-        FlinkClient,
-        boto.Session(botocore_session=session, region_name=region).client(
-            "kinesisanalyticsv2", region_name=region
-        ),
+    return boto.Session(botocore_session=session, region_name=region).client(
+        service, region_name=region
     )
 
 

@@ -71,13 +71,25 @@ services:
       RECORDING_GRAFANA_READER_PASSWORD: ${RECORDING_GRAFANA_READER_PASSWORD:?Set RECORDING_GRAFANA_READER_PASSWORD}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # The cloud panel's embedded dashboard, as locally: a Viewer session from
+      # a loopback request inside this namespace, where only the panel runs.
+      GF_SECURITY_ALLOW_EMBEDDING: ${RECORDING_PANEL_SSO:-false}
+      GF_SECURITY_CONTENT_SECURITY_POLICY: ${RECORDING_PANEL_SSO:-false}
+      GF_SECURITY_CONTENT_SECURITY_POLICY_TEMPLATE: "frame-ancestors http://127.0.0.1:18765"
+      GF_AUTH_PROXY_ENABLED: ${RECORDING_PANEL_SSO:-false}
+      GF_AUTH_PROXY_WHITELIST: "127.0.0.1"
+      GF_AUTH_PROXY_HEADER_NAME: X-Fleet-Panel-Viewer
+      GF_AUTH_PROXY_ENABLE_LOGIN_TOKEN: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Viewer
+      GF_AUTH_LOGIN_COOKIE_NAME: ${RECORDING_GRAFANA_COOKIE:-grafana_session}
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_SERVER_ROOT_URL: http://127.0.0.1:13003/
     # Host loopback only: reach it through a Session Manager port forward.
-    ports: ["127.0.0.1:13003:3000"]
+    # 18765 is the cloud panel's, which shares this namespace.
+    ports: ["127.0.0.1:13003:3000", "127.0.0.1:18765:18765"]
     volumes:
       - grafana-data:/var/lib/grafana
       - {type: bind, source: "${RECORDING_GRAFANA_PLUGIN:?Set RECORDING_GRAFANA_PLUGIN}", target: /var/lib/grafana/plugins/grafana-clickhouse-datasource, read_only: true, bind: {create_host_path: false}}
@@ -163,6 +175,36 @@ services:
     volumes:
       - evidence:/evidence
       - {type: bind, source: "${CLOUD_INPUTS:?Set CLOUD_INPUTS}", target: /input, read_only: true, bind: {create_host_path: false}}
+
+  # Read-only operator console (runtime.recording.cloud_panel). It shares
+  # Grafana's namespace for the viewer sign-in and reaches ClickHouse as the
+  # Grafana reader; MSK, Managed Flink, CloudWatch and S3 with the instance role.
+  panel:
+    <<: *hardened
+    image: ${RECORDING_APP_IMAGE:?Set RECORDING_APP_IMAGE to a release image}
+    pull_policy: never
+    profiles: [fleet]
+    network_mode: service:grafana
+    depends_on: [grafana]
+    environment:
+      RECORDING_GRAFANA_READER_PASSWORD: ${RECORDING_GRAFANA_READER_PASSWORD:?Set RECORDING_GRAFANA_READER_PASSWORD}
+    command:
+      - runtime.recording.cloud_panel
+      - --run-id
+      - ${RECORDING_RUN_ID:?Set RECORDING_RUN_ID}
+      - --region
+      - ${CLOUD_REGION:?Set CLOUD_REGION}
+      - --application
+      - ${CLOUD_FLINK_APPLICATION:-fleet-telemetry-recording}
+      - --archive-bucket
+      - ${CLOUD_ARCHIVE_BUCKET:?Set CLOUD_ARCHIVE_BUCKET}
+    volumes:
+      - evidence:/evidence:ro
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    restart: "no"
 
   # One-off tools: `run --rm tool <module> ...` for Managed Flink job control
   # (`runtime.recording.managed_flink`) and the SQL reconciliation.

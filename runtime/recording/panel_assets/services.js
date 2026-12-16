@@ -8,6 +8,7 @@ let dashboardURL = "";
 function showPage(grafana) {
   node("overview").hidden = grafana;
   node("dashboard").hidden = !grafana;
+  document.body.classList.toggle("grafana",grafana);
   node("console-page").setAttribute("aria-pressed",String(!grafana));
   node("dashboard-page").setAttribute("aria-pressed",String(grafana));
   if (grafana && sessionReady && !node("dashboard-frame").hasAttribute("src")) {
@@ -58,7 +59,7 @@ function updateServices(s) {
     const report = health.services?.[id];
     const state = stale ? "Unknown" : report?.state || "Unknown";
     item.dataset.state = state;
-    item.children[0].textContent = label;
+    item.children[0].textContent = s.labels?.[id] || label;
     item.children[1].textContent = state;
     item.children[2].textContent = stale ? "Sample expired" : report?.detail || "No current probe";
   }

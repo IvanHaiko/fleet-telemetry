@@ -73,16 +73,22 @@ Component boundaries and delivery semantics are in
 - **Plays recorded flights as a fleet.** Each ULog file becomes a virtual PX4
   that sends MAVLink to the same gateway a physical vehicle would use; vehicles
   join, pause and end independently while the session runs, and each shows
-  only what its file contains. In a four-file run, all 335 sent positions
-  matched the archive by identity and content, and SQL matched the archive
-  rebuild. [Fleet demonstration](docs/adr/0060-recorded-flights-as-virtual-vehicles.md#four-file-demonstration-2026-11-17)
+  only what its file contains. Twenty flights played at once on one machine:
+  none of 29,090 deliveries lost, every vehicle's ledger equal to the archive,
+  and the dashboard's positions 0.8 s old at the median. [Fleet of 20](docs/adr/0060-recorded-flights-as-virtual-vehicles.md#twenty-vehicle-run-2026-12-14)
 - **Runs on AWS as well.** The same code runs on Amazon MSK, Managed Flink
   and S3, with ClickHouse and Grafana on one EC2 host; Terraform creates the
   environment for a demo and destroys it afterwards. The complete F09 flight,
   with a Flink snapshot restart halfway through, produced the same 21,054
-  facts by content hash as the local reference. [Cloud version](docs/adr/0062-local-and-cloud-versions.md#complete-f09-with-a-snapshot-restart-2026-12-08)
+  facts by content hash as the local reference. A fleet of 20 recorded
+  flights then ran there with no lost packets and SQL equal to the archive
+  rebuild. A read-only version of the operator panel runs on the cloud host
+  and shows MSK, Managed Flink, S3, ClickHouse and Grafana health with the
+  live counters. [Cloud version](docs/adr/0062-local-and-cloud-versions.md#fleet-of-20-flights-2026-12-15), [cloud panel](docs/adr/0062-local-and-cloud-versions.md#cloud-panel-and-demo-recording-2026-12-16)
 
-The [roadmap](docs/roadmap.md) has the current state and the order of work.
+The [roadmap](docs/roadmap.md) has the current state and the order of work;
+next is a historical analytical layer in Databricks, built from the S3
+archive.
 
 ## Run it
 
@@ -174,8 +180,9 @@ current values. Synthetic data.*
 
 A working local research prototype, not a production system. Not covered:
 physical vehicles and radio links, broker and host failures, and unattended
-alerting. The cloud version has run one complete flight, not yet a fleet
-session or a recovery from failure.
+alerting. The cloud version has run one complete flight and a fleet of 20
+flights; with all 20 playing, positions there lagged by 30 to 55 s, and
+recovery from a failure is not yet verified.
 
 ## Development
 

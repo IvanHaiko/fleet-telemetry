@@ -202,8 +202,16 @@ def viewer_cookie(project: str) -> str:
     orgs = docker(*args, "http://127.0.0.1:3000/api/user/orgs")
     if user.returncode or orgs.returncode:
         raise ValueError("Viewer sign-in is unavailable.")
-    account = json.loads(user.stdout)
-    memberships = json.loads(orgs.stdout)
+    check_viewer(user.stdout, orgs.stdout)
+    result = docker(*args, "-D", "-", "-o", "/dev/null", "http://127.0.0.1:3000/login")
+    return session_cookie("" if result.returncode else result.stdout)
+
+
+# Shared by the local panel and the cloud one, which reach Grafana by
+# different routes: check the proxied account before asking for a session.
+def check_viewer(user: str, orgs: str) -> None:
+    account = json.loads(user)
+    memberships = json.loads(orgs)
     if (
         account.get("login") != VIEWER
         or account.get("isGrafanaAdmin") is not False
@@ -211,15 +219,17 @@ def viewer_cookie(project: str) -> str:
         or any(m.get("role") != "Viewer" for m in memberships)
     ):
         raise ValueError("Viewer role could not be confirmed.")
-    result = docker(*args, "-D", "-", "-o", "/dev/null", "http://127.0.0.1:3000/login")
-    if not result.returncode:
-        for line in result.stdout.splitlines():
-            if line.lower().startswith("set-cookie:"):
-                cookies = SimpleCookie()
-                cookies.load(line.partition(":")[2].strip())
-                if COOKIE in cookies and re.fullmatch(
-                    "[0-9a-zA-Z_-]{16,256}", cookies[COOKIE].value
-                ):
-                    value = cookies[COOKIE].value
-                    return f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict"
+
+
+def session_cookie(login_headers: str) -> str:
+    """The browser cookie from the login page's response headers."""
+    for line in login_headers.splitlines():
+        if line.lower().startswith("set-cookie:"):
+            cookies = SimpleCookie()
+            cookies.load(line.partition(":")[2].strip())
+            if COOKIE in cookies and re.fullmatch(
+                "[0-9a-zA-Z_-]{16,256}", cookies[COOKIE].value
+            ):
+                value = cookies[COOKIE].value
+                return f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict"
     raise ValueError("Grafana did not issue a viewer session.")
