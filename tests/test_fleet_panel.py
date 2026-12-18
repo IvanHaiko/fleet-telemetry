@@ -119,9 +119,11 @@ def test_cloud_console_reads_session_state_and_refuses_actions(
     console.step(with_health=False)
     s = console.snapshot()
     assert (s["phase"], s["mode"]) == ("Running", "cloud")
-    assert s["stream"]["ack"] == 40 and s["stream"]["archived"] == 38
-    assert s["stream"]["visible"] == 35
-    rows = {r["vehicle"]: r for r in s["fleet"]["vehicles"]}
+    stream, fleet = s["stream"], s["fleet"]
+    assert isinstance(stream, dict) and isinstance(fleet, dict)
+    assert stream["ack"] == 40 and stream["archived"] == 38
+    assert stream["visible"] == 35
+    rows = {r["vehicle"]: r for r in fleet["vehicles"]}
     assert rows["ulog-a"]["heartbeat_age_ms"] == 1000
     assert (rows["ulog-a"]["sent"], rows["ulog-b"]["player"]) == (30, None)
     with pytest.raises(ValueError, match="read-only"):
